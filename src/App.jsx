@@ -67,7 +67,17 @@ async function subscribePush(user) {
     return 'ok';
   } catch (e) { return 'error:' + (e.message || e); }
 }
-const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches;
+
+/* اسم کاربر رو توی Cache می‌ذاریم تا سرویس‌ورکر (حتی وقتی اپ بسته‌ست) بدونه اشتراک جدید رو برای کی ثبت کنه */
+async function rememberWho(user) {
+  try {
+    const c = await caches.open('us-two-meta');
+    if (user) await c.put('/__who', new Response(user));
+    else await c.delete('/__who');
+  } catch {}
+}
 
 /* ---------- ورود ---------- */
 function Login({ onOk }) {
@@ -177,13 +187,23 @@ function Panel({ user, onExit }) {
   const [detail, setDetail] = useState('');
 
   useEffect(() => {
-    if (!('Notification' in window) || !('PushManager' in window)) return setPush(isIOS ? 'ios' : 'unsupported');
-    if (Notification.permission === 'granted') subscribePush(user).then(setPush);
-    else setPush(Notification.permission === 'denied' ? 'denied' : 'ask');
+    if (!('Notification' in window) || !('PushManager' in window))
+      // آیفون: اگه از روی Home Screen باز شده ولی Push نداره یعنی iOS قدیمیه (< 16.4)
+      return setPush(isIOS ? (isStandalone ? 'iosold' : 'ios') : 'unsupported');
+    const sync = () => subscribePush(user).then(setPush);
+    if (Notification.permission === 'granted') {
+      sync();
+      navigator.storage?.persist?.(); // از مرورگر می‌خواد اطلاعات اپ (و اشتراک اعلان) رو خودش پاک نکنه
+    } else setPush(Notification.permission === 'denied' ? 'denied' : 'ask');
+    // هر بار که اپ دوباره جلوی چشم میاد، اشتراک اعلان تازه و دوباره روی سرور ثبت می‌شه
+    const onVis = () => { if (document.visibilityState === 'visible' && Notification.permission === 'granted') sync(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, [user]);
 
   const enable = async () => {
     const p = await Notification.requestPermission();
+    if (p === 'granted') navigator.storage?.persist?.();
     setPush(p === 'granted' ? await subscribePush(user) : 'denied');
   };
 
@@ -212,6 +232,7 @@ function Panel({ user, onExit }) {
   }[msg];
   const hint = {
     ios: 'برای فعال شدن زنگ: دکمه Share ← Add to Home Screen، بعد از روی آیکون برنامه باز کن',
+    iosold: 'اعلان روی آیفون از iOS 16.4 به بعد کار می‌کنه؛ گوشی رو به‌روز کن',
     denied: 'اعلان‌ها بسته‌ست؛ از تنظیمات گوشی بازشون کن',
     unsupported: 'این مرورگر از اعلان پشتیبانی نمی‌کنه',
   }[push] || (push.startsWith('error') ? 'ثبت اعلان ناموفق بود: ' + push.slice(6) : '');
@@ -267,6 +288,8 @@ export default function App() {
   const [incoming, setIncoming] = useState(null);
   const [intro, setIntro] = useState(() => !!localStorage.getItem('who'));
   useRinger(!!incoming);
+
+  useEffect(() => { rememberWho(user); }, [user]);
 
   useEffect(() => {
     const h = (e) => { if (e.data?.type === 'ring') setIncoming(e.data.from); };

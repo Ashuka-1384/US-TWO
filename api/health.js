@@ -7,10 +7,13 @@ const NAMES = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'SUPABA
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   const env = Object.fromEntries(NAMES.map((k) => [k, !!(process.env[k] || '').trim()]));
-  const out = { database: store.name, vapid: 'ok', read: 'ok', write: 'نرفته (برای تست بذار ?write=1)', env };
+  const out = { database: store.name, vapid: 'ok', read: 'ok', write: 'نرفته (برای تست بذار ?write=1)', devices: {}, env };
 
   try { getPush(); } catch (e) { out.vapid = 'خطا: ' + e.message; }
-  try { await store.list('benita'); } catch (e) { out.read = 'خطا: ' + e.message; }
+  // تعداد دستگاه‌های ثبت‌شده برای هر نفر؛ اگه ۰ بود یعنی اون گوشی هنوز «فعال‌سازی زنگ» رو نزده
+  try {
+    for (const u of ['benita', 'matin']) out.devices[u] = (await store.list(u)).length;
+  } catch (e) { out.read = 'خطا: ' + e.message; }
 
   if (new URL(req.url, 'http://x').searchParams.get('write') === '1') {
     const endpoint = 'https://health-check.invalid/' + Date.now();
