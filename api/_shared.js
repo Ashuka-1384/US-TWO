@@ -40,9 +40,9 @@ function explain(status, text) {
   let code = '', msg = text;
   try { const j = JSON.parse(text); code = j.code || ''; msg = j.message || text; } catch {}
   if (code === '42501' || /permission denied/i.test(msg))
-    return 'سوپابیس اجازه‌ی دسترسی به جدول subs رو نمیده (42501). فایل supabase.sql رو دوباره در SQL Editor اجرا کن (خط GRANT مهمه)';
+    return `سوپابیس اجازه‌ی دسترسی به جدول ${/calls/i.test(text) ? 'calls' : 'subs'} رو نمیده (42501). فایل supabase.sql رو دوباره در SQL Editor اجرا کن (خط GRANT مهمه)`;
   if (code === 'PGRST205' || code === '42P01' || /could not find the table|does not exist/i.test(msg))
-    return 'جدول subs در سوپابیس ساخته نشده؛ فایل supabase.sql رو در SQL Editor اجرا کن';
+    return `جدول ${/calls/i.test(text) ? 'calls' : 'subs'} در سوپابیس ساخته نشده؛ فایل supabase.sql رو در SQL Editor اجرا کن`;
   if (status === 401 || /invalid api key|legacy api keys/i.test(msg))
     return 'کلید سوپابیس معتبر نیست یا غیرفعال شده (SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY)';
   if (status === 404) return 'آدرس SUPABASE_URL درست نیست';
@@ -80,6 +80,35 @@ const supabaseStore = {
   async remove(_user, endpoint) {
     await sb(`subs?endpoint=eq.${encodeURIComponent(endpoint)}`, { method: 'DELETE' });
   },
+  async saveCall(call) {
+    const r = await sb('calls', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify(call),
+    });
+    const rows = await r.json().catch(() => []);
+    return rows[0] || call;
+  },
+  async getCall(id) {
+    const r = await sb(`calls?id=eq.${encodeURIComponent(id)}&select=*`);
+    const rows = await r.json();
+    return rows[0] || null;
+  },
+  async updateCall(id, patch) {
+    const r = await sb(`calls?id=eq.${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() }),
+    });
+    const rows = await r.json().catch(() => []);
+    return rows[0] || null;
+  },
+  async findActiveCall(user) {
+    const filter = `or=(from_user.eq.${user},to_user.eq.${user})&status=in.(ringing,accepted)&select=*&order=created_at.desc&limit=1`;
+    const r = await sb(`calls?${filter}`);
+    const rows = await r.json();
+    return rows[0] || null;
+  },
 };
 
 /* ---------- Upstash Redis (جایگزین، فقط اگه Supabase تنظیم نشده باشه) ---------- */
@@ -101,6 +130,40 @@ const redisStore = {
     return Object.values(all).map((v) => (typeof v === 'string' ? JSON.parse(v) : v));
   },
   async remove(user, endpoint) { await (await getRedis()).hdel(`subs:${user}`, endpoint); },
+  async saveCall(call) {
+    const r = await getRedis();
+    await r.set(`call:${call.id}`, call, { ex: 7 * 60 * 60 });
+    await r.set(`active-call:${call.from_user}`, call.id, { ex: 7 * 60 * 60 });
+    await r.set(`active-call:${call.to_user}`, call.id, { ex: 7 * 60 * 60 });
+    return call;
+  },
+  async getCall(id) {
+    const value = await (await getRedis()).get(`call:${id}`);
+    if (!value) return null;
+    return typeof value === 'string' ? JSON.parse(value) : value;
+  },
+  async updateCall(id, patch) {
+    const r = await getRedis();
+    const current = await this.getCall(id);
+    if (!current) return null;
+    const next = { ...current, ...patch, updated_at: new Date().toISOString() };
+    await r.set(`call:${id}`, next, { ex: 7 * 60 * 60 });
+    if (['rejected', 'ended', 'missed'].includes(next.status)) {
+      await r.del(`active-call:${next.from_user}`, `active-call:${next.to_user}`);
+    }
+    return next;
+  },
+  async findActiveCall(user) {
+    const r = await getRedis();
+    const id = await r.get(`active-call:${user}`);
+    if (!id) return null;
+    const call = await this.getCall(String(id));
+    if (!call || !['ringing', 'accepted'].includes(call.status)) {
+      await r.del(`active-call:${user}`);
+      return null;
+    }
+    return call;
+  },
 };
 
 export const store = SB_URL && SB_KEYS.length ? supabaseStore : redisStore;

@@ -91,6 +91,31 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .acts button { width: 72px; height: 72px; border-radius: 50%; font-size: 1.7rem; }
 .decline { background: #ff3b4e; } .answer { background: #2ecc71; animation: thump .9s ease-in-out infinite; }
 
+/* ----- تماس صوتی واقعی ----- */
+.call { z-index: 50; padding: calc(var(--st) + 8vh) 1.5rem calc(var(--sb) + 6vh); }
+.call-topline { position: absolute; top: calc(var(--st) + 1.2rem); font-size: .82rem; opacity: .7; letter-spacing: .04em; }
+.call .who { gap: .8rem; max-width: 28rem; }
+.call .who h2 { margin-top: .4rem; }
+.call .who p { line-height: 1.9; text-align: center; }
+.call .avatar { width: 124px; height: 124px; margin-bottom: .8rem; border: 1px solid #ffffff55; }
+.call.connected .avatar { animation: breathe 2.2s ease-in-out infinite; box-shadow: 0 0 0 12px #ffffff0c, 0 0 55px #ffffff30; }
+.call-timer { font-size: 1.35rem; font-weight: 800; letter-spacing: .09em; margin-top: .25rem; font-variant-numeric: tabular-nums; }
+.call-error { color: #ffd1d7; max-width: 26rem; font-size: .85rem; }
+.call-actions { gap: 2rem; align-items: center; }
+.call-actions button { width: 76px; height: 76px; box-shadow: 0 12px 35px #0003; }
+.call-actions .mute { background: #ffffff24; border: 1px solid #ffffff44; font-size: 1.45rem; }
+.call-actions .mute.muted { background: #fff; color: #222; }
+.call-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.call-actions .single { width: 68px; height: 68px; }
+.call-footnote { position: absolute; bottom: calc(var(--sb) + 1.2rem); font-size: .72rem; opacity: .55; }
+.call-loader { width: 30px; height: 30px; border: 3px solid #ffffff33; border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; margin-top: .5rem; }
+.call.error .avatar, .call.rejected .avatar, .call.missed .avatar, .call.ended .avatar { animation: none; opacity: .75; }
+@media (max-height: 640px) {
+  .call { padding-top: calc(var(--st) + 4rem); padding-bottom: calc(var(--sb) + 5rem); }
+  .call .avatar { width: 90px; height: 90px; font-size: 2.5rem; margin-bottom: .2rem; }
+  .call-actions button { width: 64px; height: 64px; }
+}
+
 /* ----- انیمیشن ورود ----- */
 .intro { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 1.8rem; overflow: hidden; transition: opacity .38s; }

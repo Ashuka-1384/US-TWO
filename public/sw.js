@@ -39,7 +39,7 @@ function show(d) {
     dir: 'rtl',          // هر بار نمایش مجدد، دوباره صدا و ویبره می‌ده
     requireInteraction: true,
     timestamp: Date.now(),
-    data: { from: d.from },
+    data: { from: d.from, callId: d.callId },
   });
 }
 
@@ -52,7 +52,7 @@ self.addEventListener('push', (event) => {
     let list = [];
     try {
       list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      list.forEach((c) => c.postMessage({ type: 'ring', from: d.from }));
+      list.forEach((c) => c.postMessage({ type: 'ring', from: d.from, callId: d.callId }));
     } catch {}
 
     await show(d); // همیشه اعلان نشون بده (برای iOS و Chrome اجباریه؛ iOS بدون اعلان، اشتراک رو لغو می‌کنه)
@@ -80,8 +80,15 @@ self.addEventListener('notificationclick', (event) => {
     // آیفون: چند اعلان پشت‌سرهم می‌رسه؛ با یک ضربه همه‌شون بسته بشن
     try { (await self.registration.getNotifications()).forEach((n) => n.close()); } catch {}
     const l = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (l.length) { try { return await l[0].focus(); } catch {} }
-    return self.clients.openWindow('/');
+    const callId = event.notification.data?.callId;
+    if (l.length) {
+      try {
+        l[0].postMessage({ type: 'ring', from: event.notification.data?.from, callId });
+        return await l[0].focus();
+      } catch {}
+    }
+    const target = callId ? `/?call=${encodeURIComponent(callId)}` : '/';
+    return self.clients.openWindow(target);
   })());
 });
 

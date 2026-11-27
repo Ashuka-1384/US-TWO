@@ -1,5 +1,10 @@
 {
   "functions": {
-    "api/ring.js": { "maxDuration": 30 }
+    "api/ring.js": {
+      "maxDuration": 30
+    },
+    "api/call.js": {
+      "maxDuration": 30
+    }
   }
 }
