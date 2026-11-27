@@ -316,9 +316,15 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
         cache: 'no-store',
         body: JSON.stringify({ callId: call.id, user }),
       });
-      const tokenData = await tokenResponse.json().catch(() => ({}));
+      const tokenRaw = await tokenResponse.text();
+      let tokenData = {};
+      try { tokenData = tokenRaw ? JSON.parse(tokenRaw) : {}; }
+      catch {
+        const readable = tokenRaw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 360);
+        tokenData = { error: readable || 'پاسخ سرور خالی یا غیرقابل‌خواندن بود' };
+      }
       if (!tokenResponse.ok || !tokenData.token || !tokenData.appId || !Number.isInteger(tokenData.uid)) {
-        throw new Error(tokenData.error || `دریافت Agora Token ناموفق بود (HTTP ${tokenResponse.status})`);
+        throw new Error(`${tokenData.error || 'دریافت Agora Token ناموفق بود'} (HTTP ${tokenResponse.status})`);
       }
 
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });

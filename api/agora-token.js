@@ -1,4 +1,4 @@
-import { RtcTokenBuilder, RtcRole } from 'agora-token';
+import { generateRtcToken } from './_agora.js';
 import { store, USERS, readBody } from './_shared.js';
 
 const env = (key) => (process.env[key] || '').trim();
@@ -7,6 +7,7 @@ const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  let stage = 'بررسی درخواست';
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'روش درخواست نامعتبر است' });
 
@@ -25,6 +26,7 @@ export default async function handler(req, res) {
     }
 
     // کانال فقط از دیتابیس خوانده می‌شود؛ فرانت‌اند نمی‌تواند کانال دلخواه انتخاب کند.
+    stage = 'خواندن تماس از Supabase';
     const call = await store.getCall(callId);
     if (!call) return res.status(404).json({ error: 'تماس پیدا نشد' });
     if (![call.from_user, call.to_user].includes(user)) {
@@ -39,19 +41,18 @@ export default async function handler(req, res) {
 
     const uid = USER_UID[user];
     const expireAt = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
-    const token = RtcTokenBuilder.buildTokenWithUid(
+    stage = 'تولید Token توسط کتابخانه Agora';
+    const token = generateRtcToken({
       appId,
       appCertificate,
-      call.channel,
+      channel: call.channel,
       uid,
-      RtcRole.PUBLISHER,
-      TOKEN_TTL_SECONDS,
-      TOKEN_TTL_SECONDS,
-    );
+      ttlSeconds: TOKEN_TTL_SECONDS,
+    });
 
     return res.status(200).json({ appId, token, uid, expireAt });
   } catch (error) {
-    console.error('[agora-token]', error?.message || error);
-    return res.status(500).json({ error: error?.message || 'ساخت Agora Token ناموفق بود' });
+    console.error('[agora-token]', { stage, name: error?.name, message: error?.message, stack: error?.stack });
+    return res.status(500).json({ error: `${stage}: ${error?.message || 'ساخت Agora Token ناموفق بود'}` });
   }
 }
