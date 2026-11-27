@@ -1,24 +1,32 @@
-import { redis, USERS, other, webpush } from './_shared.js';
+import { store, USERS, other, getPush } from './_shared.js';
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).end();
-  const { from } = req.body || {};
-  if (!USERS.includes(from)) return res.status(400).json({ error: 'bad request' });
+  try {
+    if (req.method !== 'POST') return res.status(405).end();
+    const { from } = req.body || {};
+    if (!USERS.includes(from)) return res.status(400).json({ error: 'درخواست نامعتبر' });
 
-  const to = other(from);
-  const subs = (await redis.hgetall(`subs:${to}`)) || {};
-  const payload = JSON.stringify({ from });
-  let sent = 0;
+    const webpush = getPush();
+    const to = other(from);
+    const subs = await store.list(to);
+    const payload = JSON.stringify({ from });
+    let sent = 0, lastErr = null;
 
-  await Promise.all(
-    Object.entries(subs).map(async ([endpoint, s]) => {
+    await Promise.all(subs.map(async (s) => {
       try {
-        await webpush.sendNotification(typeof s === 'string' ? JSON.parse(s) : s, payload, { TTL: 60, urgency: 'high' });
+        await webpush.sendNotification(s, payload, { TTL: 60, urgency: 'high' });
         sent++;
       } catch (e) {
-        if (e.statusCode === 404 || e.statusCode === 410) await redis.hdel(`subs:${to}`, endpoint);
+        if (e.statusCode === 404 || e.statusCode === 410) await store.remove(to, s.endpoint).catch(() => {});
+        else lastErr = e;
       }
-    })
-  );
-  res.json({ sent });
+    }));
+
+    if (sent === 0 && lastErr) {
+      return res.status(502).json({ sent: 0, error: `push ${lastErr.statusCode || ''} ${lastErr.body || lastErr.message}`.slice(0, 200) });
+    }
+    res.json({ sent });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 }

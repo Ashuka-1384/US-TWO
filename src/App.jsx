@@ -40,15 +40,18 @@ const urlB64 = (s) => {
 async function subscribePush(user) {
   try {
     const reg = await navigator.serviceWorker.ready;
-    const { publicKey } = await (await fetch('/api/subscribe')).json();
+    const g = await fetch('/api/subscribe');
+    const gd = await g.json().catch(() => ({}));
+    if (!g.ok || !gd.publicKey) throw new Error(gd.error || 'سرور جواب نداد (HTTP ' + g.status + ')');
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(publicKey) });
-    await fetch('/api/subscribe', {
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(gd.publicKey) });
+    const r = await fetch('/api/subscribe', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user, subscription: sub }),
     });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     return 'ok';
-  } catch { return 'error'; }
+  } catch (e) { return 'error:' + (e.message || e); }
 }
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -157,6 +160,7 @@ function Panel({ user, onExit }) {
   const [push, setPush] = useState('checking');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [detail, setDetail] = useState('');
 
   useEffect(() => {
     if (!('Notification' in window)) return setPush(isIOS ? 'ios' : 'unsupported');
@@ -179,23 +183,24 @@ function Panel({ user, onExit }) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ from: user }),
       });
-      const d = await r.json();
-      setMsg(d.sent > 0 ? 'sent' : 'nodev');
-    } catch { setMsg('err'); }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setDetail(d.error || 'HTTP ' + r.status); setMsg('err'); }
+      else setMsg(d.sent > 0 ? 'sent' : 'nodev');
+    } catch (e) { setDetail(String(e.message || e)); setMsg('err'); }
     setTimeout(() => setBusy(false), 2500);
-    setTimeout(() => setMsg(''), 4500);
+    setTimeout(() => setMsg(''), 9000);
   };
 
   const status = {
     sent: isB ? 'زنگ خورد 🖤' : 'رسید 💜',
     nodev: 'هنوز اعلان طرف مقابل فعال نشده',
-    err: 'ارسال نشد، دوباره امتحان کن',
+    err: 'ارسال نشد: ' + detail,
   }[msg];
   const hint = {
     ios: 'برای فعال شدن زنگ: دکمه Share ← Add to Home Screen، بعد از روی آیکون برنامه باز کن',
     denied: 'اعلان‌ها بسته‌ست؛ از تنظیمات گوشی بازشون کن',
     unsupported: 'این مرورگر از اعلان پشتیبانی نمی‌کنه',
-  }[push];
+  }[push] || (push.startsWith('error') ? 'ثبت اعلان ناموفق بود: ' + push.slice(6) : '');
 
   return (
     <main className={`stage ${isB ? 'benita' : 'matin'}${busy ? ' hot' : ''}`}>
