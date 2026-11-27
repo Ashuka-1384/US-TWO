@@ -103,9 +103,23 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const id = String(new URL(req.url, 'http://localhost').searchParams.get('id') || '').trim();
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const user = String(params.get('user') || '').trim();
+
+      // وقتی اپ باز است، دریافت تماس ورودی فقط به Web Push وابسته نیست.
+      // کلاینت هر چند ثانیه این مسیر را بررسی می‌کند تا حتی بدون اشتراک Push هم تماس را ببیند.
+      if (params.get('inbox') === '1') {
+        if (!USERS.includes(user)) return res.status(400).json({ error: 'کاربر نامعتبر است' });
+        let pending = await store.findActiveCall(user);
+        if (pending) pending = await expireIfNeeded(pending);
+        if (!pending || pending.to_user !== user || pending.status !== 'ringing') {
+          return res.status(200).json({ call: null });
+        }
+        return res.status(200).json({ call: pending });
+      }
+
+      const id = String(params.get('id') || '').trim();
       if (!id) return res.status(400).json({ error: 'شناسه تماس ارسال نشده' });
-      const user = String(new URL(req.url, 'http://localhost').searchParams.get('user') || '').trim();
       let call = await store.getCall(id);
       if (!call) return res.status(404).json({ error: 'تماس پیدا نشد' });
       call = await expireIfNeeded(call);
@@ -141,17 +155,12 @@ export default async function handler(req, res) {
       });
 
       const pushResult = await sendCallPush(from, id);
-      if (pushResult.sent === 0) {
-        await store.updateCall(id, { status: 'missed', ended_at: new Date().toISOString() });
-        if (pushResult.lastError) {
-          const e = pushResult.lastError;
-          const detail = [e.statusCode, e.body || e.message].filter(Boolean).join(' ');
-          return res.status(502).json({ error: `ارسال اعلان تماس ناموفق بود: ${detail}`.slice(0, 240) });
-        }
-        return res.status(200).json({ call: { ...call, status: 'missed' }, sent: 0 });
-      }
-
-      return res.status(200).json({ call, sent: pushResult.sent });
+      // نبودن اشتراک Push نباید تماس را فوراً از بین ببرد؛ اگر مخاطب آنلاین باشد،
+      // مسیر inbox آن را دریافت می‌کند. تماس فقط بعد از پایان مهلت زنگ، missed می‌شود.
+      const pushError = pushResult.lastError
+        ? [pushResult.lastError.statusCode, pushResult.lastError.body || pushResult.lastError.message].filter(Boolean).join(' ').slice(0, 220)
+        : null;
+      return res.status(200).json({ call, sent: pushResult.sent, pushError });
     }
 
     if (!callId) return res.status(400).json({ error: 'شناسه تماس ارسال نشده' });

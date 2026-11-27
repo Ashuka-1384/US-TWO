@@ -158,3 +158,41 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 @keyframes fadeIn { from { opacity: 0; } }
 @keyframes ping { 0% { box-shadow: 0 0 0 0 #ffffff55; } 100% { box-shadow: 0 0 0 36px #ffffff00; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01s !important; animation-iteration-count: 1 !important; } }
+
+
+/* ---------- وضعیت صدا و بازیابی پخش Agora ---------- */
+.rtc-diagnostics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .35rem .65rem;
+  width: min(100%, 28rem);
+  margin-top: .75rem;
+  color: #ffffffbd;
+  font-size: .68rem;
+  line-height: 1.7;
+}
+.rtc-diagnostics span { white-space: nowrap; }
+.rtc-status {
+  max-width: min(92vw, 30rem);
+  margin-top: .45rem;
+  color: #ffffffa8;
+  font-size: .68rem;
+  line-height: 1.7;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.audio-resume {
+  margin-top: .9rem;
+  padding: .8rem 1.2rem;
+  border: 1px solid #ffffff70;
+  border-radius: 999px;
+  background: #ffffff24;
+  color: #fff;
+  font: inherit;
+  font-size: .82rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 24px #0002;
+}
+.audio-resume:active { transform: scale(.97); }

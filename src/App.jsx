@@ -9,6 +9,8 @@ const NAMES = { 'بنیتا': 'benita', benita: 'benita', binita: 'benita', 'م�
 let ctx;
 const unlockAudio = () => {
   try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
+  // Agora has its own playback context; resume it directly from the user's tap.
+  try { AgoraRTC.resumeAudioContext?.(); } catch {}
 };
 function beep(freq, at, dur) {
   if (!ctx) return;
@@ -238,7 +240,11 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
       </button>
       <div className="foot">
         <p className="status">{statusMessage || (callBusy ? 'در حال برقراری تماس…' : 'برای تماس صوتی لمس کن')}</p>
-        {push === 'ask' && <button className="pill" onClick={enable} disabled={pushBusy}>فعال‌سازی اعلان تماس 🔔</button>}
+        {(push === 'ask' || push.startsWith('error:')) && (
+          <button className="pill" onClick={enable} disabled={pushBusy}>
+            {pushBusy ? 'در حال ثبت دستگاه…' : push.startsWith('error:') ? 'تلاش دوباره برای فعال‌سازی اعلان 🔔' : 'فعال‌سازی اعلان تماس 🔔'}
+          </button>
+        )}
         {hint && <p className="hint">{hint}</p>}
       </div>
     </main>
@@ -270,15 +276,38 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
   const [remoteJoined, setRemoteJoined] = useState(false);
+  const [remoteAudioReady, setRemoteAudioReady] = useState(false);
+  const [audioNeedsGesture, setAudioNeedsGesture] = useState(false);
+  const [rtcStatus, setRtcStatus] = useState('در حال آماده‌سازی تماس');
+  const [localLevel, setLocalLevel] = useState(0);
+  const [remoteLevel, setRemoteLevel] = useState(0);
   const clientRef = useRef(null);
   const micRef = useRef(null);
   const rtcStartedRef = useRef(false);
   const closedRef = useRef(false);
   const phaseRef = useRef(phase);
+  const remoteTracksRef = useRef(new Map());
+  const subscribingRef = useRef(new Set());
   phaseRef.current = phase;
 
   const peer = call?.from_user === user ? call?.to_user : call?.from_user;
   const peerName = displayName(peer);
+
+  useEffect(() => {
+    const autoplayFailed = () => {
+      if (!closedRef.current) setAudioNeedsGesture(true);
+    };
+    const audioStateChanged = (currentState) => {
+      if (currentState === 'interrupted') setAudioNeedsGesture(true);
+      if (currentState === 'running') setAudioNeedsGesture(false);
+    };
+    AgoraRTC.on('autoplay-failed', autoplayFailed);
+    AgoraRTC.on('audio-context-state-changed', audioStateChanged);
+    return () => {
+      AgoraRTC.off('autoplay-failed', autoplayFailed);
+      AgoraRTC.off('audio-context-state-changed', audioStateChanged);
+    };
+  }, []);
 
   const leaveRtc = useCallback(async () => {
     const track = micRef.current;
@@ -287,7 +316,13 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       try { track.stop(); } catch {}
       try { track.close(); } catch {}
     }
-    if (!closedRef.current) setMicReady(false);
+    remoteTracksRef.current.clear();
+    subscribingRef.current.clear();
+    if (!closedRef.current) {
+      setMicReady(false);
+      setRemoteAudioReady(false);
+      setRemoteJoined(false);
+    }
     const client = clientRef.current;
     clientRef.current = null;
     if (client) {
@@ -302,14 +337,30 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
     }, 1800);
   }, [onClose]);
 
+  const resumePlayback = useCallback(() => {
+    // این تابع مستقیماً از دکمه کاربر اجرا می‌شود تا محدودیت autoplay مرورگر رفع شود.
+    unlockAudio();
+    try { AgoraRTC.resumeAudioContext?.(); } catch {}
+    for (const track of remoteTracksRef.current.values()) {
+      try { track.play(); } catch (playError) {
+        setRtcStatus(`پخش صدای مخاطب ناموفق بود: ${playError?.message || playError}`);
+      }
+    }
+    setAudioNeedsGesture(false);
+  }, []);
+
   const joinAgora = useCallback(async () => {
     if (rtcStartedRef.current || closedRef.current) return;
     rtcStartedRef.current = true;
     setPhase('connecting');
+    setRtcStatus('در حال دریافت Agora Token');
     setError('');
 
     try {
-      // App Certificate هرگز به مرورگر ارسال نمی‌شود؛ API برای همین تماس Token می‌سازد.
+      if (!AgoraRTC.checkSystemRequirements()) {
+        throw new Error('مرورگر یا دستگاه از قابلیت‌های لازم Agora WebRTC پشتیبانی نمی‌کند. Chrome یا Safari به‌روز را امتحان کن.');
+      }
+
       const tokenResponse = await fetch('/api/agora-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -327,33 +378,84 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
         throw new Error(`${tokenData.error || 'دریافت Agora Token ناموفق بود'} (HTTP ${tokenResponse.status})`);
       }
 
+      setRtcStatus('در حال ورود به کانال صوتی');
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       clientRef.current = client;
 
-      client.on('user-joined', () => {
+      client.on('user-joined', (remoteUser) => {
         setRemoteJoined(true);
-        setPhase('connected');
+        setRtcStatus(`طرف مقابل وارد کانال شد (UID ${remoteUser.uid})؛ منتظر جریان صوتی`);
       });
-      client.on('user-left', () => {
+
+      client.on('user-left', (remoteUser) => {
+        remoteTracksRef.current.delete(remoteUser.uid);
         setRemoteJoined(false);
+        setRemoteAudioReady(false);
+        setRemoteLevel(0);
         setPhase((current) => current === 'connected' ? 'connecting' : current);
+        setRtcStatus('ارتباط طرف مقابل قطع شد');
       });
-      client.on('user-published', async (remoteUser, mediaType) => {
-        await client.subscribe(remoteUser, mediaType);
+
+      client.on('user-unpublished', (remoteUser, mediaType) => {
         if (mediaType === 'audio') {
-          remoteUser.audioTrack?.play();
-          setRemoteJoined(true);
-          setPhase('connected');
-        }
-      });
-      client.on('connection-state-change', (currentState) => {
-        if (currentState === 'DISCONNECTED' && phaseRef.current === 'connected') {
-          setRemoteJoined(false);
-          setPhase('connecting');
+          remoteTracksRef.current.delete(remoteUser.uid);
+          setRemoteAudioReady(false);
+          setRemoteLevel(0);
+          setPhase((current) => current === 'connected' ? 'connecting' : current);
+          setRtcStatus('طرف مقابل میکروفون را غیرفعال کرده یا جریان صوتی را متوقف کرده است');
         }
       });
 
+      client.on('user-published', async (remoteUser, mediaType) => {
+        if (mediaType !== 'audio') return;
+        const key = String(remoteUser.uid);
+        if (subscribingRef.current.has(key)) return;
+        subscribingRef.current.add(key);
+        setRtcStatus(`جریان صوتی طرف مقابل شناسایی شد (UID ${remoteUser.uid})؛ در حال دریافت`);
+        try {
+          await client.subscribe(remoteUser, 'audio');
+          const audioTrack = remoteUser.audioTrack;
+          if (!audioTrack) throw new Error('ترک صوتی پس از Subscribe در دسترس نیست');
+          remoteTracksRef.current.set(remoteUser.uid, audioTrack);
+          audioTrack.play();
+          setRemoteAudioReady(true);
+          setRemoteJoined(true);
+          setRtcStatus('صدای طرف مقابل دریافت شد');
+        } catch (subscribeError) {
+          setRemoteAudioReady(false);
+          setAudioNeedsGesture(true);
+          setRtcStatus(`دریافت صدای طرف مقابل ناموفق بود: ${subscribeError?.message || subscribeError}`);
+          console.error('[Agora] remote audio subscribe/play failed', subscribeError);
+        } finally {
+          subscribingRef.current.delete(key);
+        }
+      });
+
+      client.on('connection-state-change', (currentState, previousState, reason) => {
+        setRtcStatus(`وضعیت اتصال Agora: ${currentState}${reason ? ` (${reason})` : ''}`);
+        if (currentState === 'DISCONNECTED') {
+          setRemoteJoined(false);
+          setRemoteAudioReady(false);
+          setPhase((current) => current === 'connected' ? 'connecting' : current);
+        }
+      });
+
+      client.on('exception', (event) => {
+        const details = event?.msg || event?.code || 'اختلال کیفیت رسانه';
+        setRtcStatus(`گزارش Agora: ${details}`);
+        console.warn('[Agora] media exception', event);
+      });
+
+      client.on('volume-indicator', (volumes) => {
+        const local = volumes.find((item) => String(item.uid) === String(tokenData.uid));
+        const remote = volumes.find((item) => String(item.uid) !== String(tokenData.uid));
+        setLocalLevel(local?.level || 0);
+        setRemoteLevel(remote?.level || 0);
+      });
+
+      // تمام listenerها قبل از join ثبت شده‌اند تا انتشار اولیه طرف مقابل از دست نرود.
       await client.join(tokenData.appId, call.channel, tokenData.token, tokenData.uid);
+      setRtcStatus('به کانال وصل شدیم؛ در حال فعال‌سازی میکروفون');
       const track = await AgoraRTC.createMicrophoneAudioTrack({
         encoderConfig: 'high_quality',
         AEC: true,
@@ -363,9 +465,30 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       micRef.current = track;
       setMicReady(true);
       await client.publish([track]);
-      if (client.remoteUsers?.length) {
-        setRemoteJoined(true);
-        setPhase('connected');
+      client.enableAudioVolumeIndicator();
+      setRtcStatus('میکروفون منتشر شد؛ منتظر دریافت صدای مخاطب');
+
+      // اگر طرف مقابل پیش از اتمام آماده‌سازی ما وارد شده باشد، ترک منتشرشده‌اش را هم بررسی کن.
+      for (const remoteUser of client.remoteUsers || []) {
+        const remoteKey = String(remoteUser.uid);
+        if (remoteUser.hasAudio && !remoteTracksRef.current.has(remoteUser.uid) && !subscribingRef.current.has(remoteKey)) {
+          subscribingRef.current.add(remoteKey);
+          try {
+            await client.subscribe(remoteUser, 'audio');
+            const audioTrack = remoteUser.audioTrack;
+            if (audioTrack) {
+              remoteTracksRef.current.set(remoteUser.uid, audioTrack);
+              audioTrack.play();
+              setRemoteAudioReady(true);
+              setRemoteJoined(true);
+            }
+          } catch (subscribeError) {
+            setAudioNeedsGesture(true);
+            setRtcStatus(`اتصال صدای مخاطب ناموفق بود: ${subscribeError?.message || subscribeError}`);
+          } finally {
+            subscribingRef.current.delete(remoteKey);
+          }
+        }
       }
     } catch (err) {
       await leaveRtc();
@@ -377,10 +500,15 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       } else {
         setError(`اتصال Agora ناموفق بود: ${message}`);
       }
+      setRtcStatus(`خطای اتصال: ${message}`);
       setPhase('error');
       callRequest('end', user, call.id).catch(() => {});
     }
   }, [call?.channel, call?.id, leaveRtc, user]);
+
+  useEffect(() => {
+    if (micReady && remoteAudioReady && !closedRef.current) setPhase('connected');
+  }, [micReady, remoteAudioReady]);
 
   // بررسی وضعیت تماس؛ درخواست‌های کوتاه و سبک به همان API پروژه
   useEffect(() => {
@@ -403,15 +531,17 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
           else if (phaseRef.current !== 'ended') closeAfterTerminal('ended');
           return;
         }
-      } catch {}
+      } catch (pollError) {
+        console.warn('[Call] status polling failed', pollError);
+      }
       if (!stopped) {
-        const delay = phaseRef.current === 'connected' ? 6000 : 1300;
+        const delay = phaseRef.current === 'connected' ? 5000 : 1200;
         timer = window.setTimeout(poll, delay);
       }
     };
     poll();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [call?.id, closeAfterTerminal, direction, joinAgora]);
+  }, [call?.id, closeAfterTerminal, direction, joinAgora, user]);
 
   useEffect(() => {
     if (phase !== 'connected') return undefined;
@@ -426,6 +556,8 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
 
   const answer = async () => {
     if (phase !== 'incoming') return;
+    // باید قبل از await و مستقیماً در gesture پاسخ تماس اجرا شود.
+    unlockAudio();
     setPhase('connecting');
     try {
       await callRequest('accept', user, call.id);
@@ -462,8 +594,8 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
   const labels = {
     incoming: 'تماس صوتی ورودی…',
     calling: 'در حال تماس با مخاطب…',
-    connecting: remoteJoined ? 'در حال اتصال صدا…' : 'در حال اتصال؛ منتظر مخاطب…',
-    connected: 'تماس برقرار است',
+    connecting: remoteJoined ? 'طرف مقابل وارد شده؛ در حال اتصال صدا…' : 'در حال اتصال؛ منتظر مخاطب…',
+    connected: 'تماس صوتی برقرار است',
     rejected: 'تماس رد شد',
     missed: 'پاسخی دریافت نشد',
     ended: 'تماس پایان یافت',
@@ -478,6 +610,22 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
         <h2>{peerName}</h2>
         <p>{labels[phase] || 'در حال اتصال…'}</p>
         {phase === 'connected' && <div className="call-timer" dir="ltr">{formatTime(seconds)}</div>}
+        {phase !== 'incoming' && phase !== 'calling' && phase !== 'error' && (
+          <div className="rtc-diagnostics" dir="rtl">
+            <span>میکروفون {micReady ? 'فعال' : 'در انتظار'}</span>
+            <span>صدای مخاطب {remoteAudioReady ? 'دریافت شد' : 'در انتظار'}</span>
+            <span>ورودی {Math.round(localLevel)}%</span>
+            <span>خروجی {Math.round(remoteLevel)}%</span>
+          </div>
+        )}
+        {phase !== 'incoming' && phase !== 'calling' && phase !== 'error' && (
+          <button className={`audio-resume${audioNeedsGesture ? ' needs-gesture' : ''}`} onClick={resumePlayback}>
+            {audioNeedsGesture ? 'فعال‌سازی پخش صدای مخاطب 🔊' : 'اگر صدایی نمی‌شنوی، برای فعال‌سازی صدا بزن 🔊'}
+          </button>
+        )}
+        {phase !== 'incoming' && phase !== 'calling' && phase !== 'error' && (
+          <p className="rtc-status">{rtcStatus}</p>
+        )}
         {phase === 'error' && <p className="call-error">{error}</p>}
         {phase === 'connecting' && <span className="call-loader" aria-label="در حال اتصال" />}
       </div>
@@ -513,21 +661,50 @@ export default function App() {
   const [statusMessage, setStatusMessage] = useState('');
   const [intro, setIntro] = useState(() => !!localStorage.getItem('who'));
   const activeCallRef = useRef(null);
+  const openingCallRef = useRef('');
   activeCallRef.current = activeCall;
   useRinger(!!activeCall?.ringing && activeCall.direction === 'incoming');
 
   useEffect(() => { rememberWho(user); }, [user]);
 
   const openIncoming = useCallback(async (callId) => {
-    if (!callId || !user || activeCallRef.current) return;
+    if (!callId || !user || activeCallRef.current || openingCallRef.current === callId) return;
+    openingCallRef.current = callId;
+    let opened = false;
     try {
       const response = await fetch(`/api/call?id=${encodeURIComponent(callId)}&user=${encodeURIComponent(user)}`, { cache: 'no-store' });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.call) return;
       if (data.call.to_user !== user || data.call.status !== 'ringing') return;
+      opened = true;
       setActiveCall({ ...data.call, direction: 'incoming', ringing: true });
     } catch {}
+    finally {
+      if (!opened) openingCallRef.current = '';
+    }
   }, [user]);
+
+  // راه جایگزین Push: وقتی اپ مخاطب باز است، تماس‌های ورودی از Supabase خوانده می‌شوند.
+  useEffect(() => {
+    if (!user || activeCall) return undefined;
+    let stopped = false;
+    let timer;
+    let busy = false;
+    const pollInbox = async () => {
+      if (!busy && document.visibilityState === 'visible' && !activeCallRef.current && !openingCallRef.current) {
+        busy = true;
+        try {
+          const response = await fetch(`/api/call?inbox=1&user=${encodeURIComponent(user)}`, { cache: 'no-store' });
+          const data = await response.json().catch(() => ({}));
+          if (!stopped && response.ok && data.call?.id) await openIncoming(data.call.id);
+        } catch {}
+        busy = false;
+      }
+      if (!stopped) timer = window.setTimeout(pollInbox, 2500);
+    };
+    pollInbox();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [user, activeCall, openIncoming]);
 
   useEffect(() => {
     const handleMessage = (event) => {
@@ -551,13 +728,12 @@ export default function App() {
     setStatusMessage('در حال ارسال درخواست تماس…');
     try {
       const data = await callRequest('start', user);
-      if (!data.sent || data.call?.status === 'missed') {
-        setStatusMessage('اعلان تماس به گوشی طرف مقابل نرسید؛ اعلان را در گوشی او فعال کن');
-        window.setTimeout(() => setStatusMessage(''), 7000);
-        return;
+      if (!data.call || data.call.status !== 'ringing') {
+        throw new Error(data.error || 'درخواست تماس ثبت نشد');
       }
+      // حتی اگر Push ارسال نشود، inbox polling طرف مقابل می‌تواند تماس را دریافت کند.
       setActiveCall({ ...data.call, direction: 'outgoing' });
-      setStatusMessage('');
+      setStatusMessage(data.sent > 0 ? '' : 'اعلان Push ثبت نشده؛ در صورت باز بودن اپ، تماس از مسیر آنلاین دریافت می‌شود');
     } catch (error) {
       setStatusMessage(error.message || 'شروع تماس ناموفق بود');
       window.setTimeout(() => setStatusMessage(''), 7000);
@@ -567,7 +743,9 @@ export default function App() {
   };
 
   const closeCall = useCallback(async () => {
+    openingCallRef.current = '';
     setActiveCall(null);
+    setStatusMessage('');
     try {
       const registration = await navigator.serviceWorker?.getRegistration();
       (await registration?.getNotifications())?.forEach((notification) => notification.close());
