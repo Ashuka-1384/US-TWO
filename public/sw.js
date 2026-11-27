@@ -2,7 +2,8 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', (event) => {
-  const d = event.data ? event.data.json() : {};
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch {}
   const fromBenita = d.from === 'benita';
   const title = fromBenita ? 'بنیتا' : 'متین';
   const body = fromBenita ? 'داره بهت زنگ می‌زنه 📞' : 'کارت داره ❤️';

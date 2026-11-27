@@ -1,10 +1,25 @@
-import { store, getPush } from './_shared.js';
+import { store, getPush, readBody } from './_shared.js';
 
+const NAMES = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN'];
+
+// باز کن:  /api/health        → بررسی تنظیمات و خوندن از دیتابیس
+//          /api/health?write=1 → بررسی نوشتن هم (یک ردیف آزمایشی می‌نویسه و پاک می‌کنه)
 export default async function handler(req, res) {
-  const keys = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
-  const env = Object.fromEntries(keys.map((k) => [k, !!process.env[k]]));
-  let vapid = 'ok', db = 'ok';
-  try { getPush(); } catch (e) { vapid = 'خطا: ' + e.message; }
-  try { await store.list('benita'); } catch (e) { db = 'خطا: ' + e.message; }
-  res.json({ database: store.name, db, vapid, env });
+  res.setHeader('Cache-Control', 'no-store');
+  const env = Object.fromEntries(NAMES.map((k) => [k, !!(process.env[k] || '').trim()]));
+  const out = { database: store.name, vapid: 'ok', read: 'ok', write: 'نرفته (برای تست بذار ?write=1)', env };
+
+  try { getPush(); } catch (e) { out.vapid = 'خطا: ' + e.message; }
+  try { await store.list('benita'); } catch (e) { out.read = 'خطا: ' + e.message; }
+
+  if (new URL(req.url, 'http://x').searchParams.get('write') === '1') {
+    const endpoint = 'https://health-check.invalid/' + Date.now();
+    try {
+      await store.save('benita', { endpoint, keys: {} });
+      await store.remove('benita', endpoint);
+      out.write = 'ok';
+    } catch (e) { out.write = 'خطا: ' + e.message; }
+  }
+  const ok = out.vapid === 'ok' && out.read === 'ok' && (out.write === 'ok' || out.write.startsWith('نرفته'));
+  res.status(ok ? 200 : 500).json({ ok, ...out });
 }

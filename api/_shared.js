@@ -1,35 +1,67 @@
-import { Redis } from '@upstash/redis';
 import webpush from 'web-push';
 
 export const USERS = ['benita', 'matin'];
 export const other = (u) => (u === 'benita' ? 'matin' : 'benita');
 
-/* ---------- Web Push (تنظیم با اولین استفاده تا خطاها قابل نمایش باشن) ---------- */
+const env = (k) => (process.env[k] || '').trim();
+
+/* بدنه‌ی درخواست (هم JSON آماده، هم رشته) */
+export function readBody(req) {
+  const b = req.body;
+  if (!b) return {};
+  if (typeof b === 'string') { try { return JSON.parse(b); } catch { return {}; } }
+  if (Buffer.isBuffer(b)) { try { return JSON.parse(b.toString('utf8')); } catch { return {}; } }
+  return b;
+}
+
+/* ---------- Web Push ---------- */
 let ready = false;
 export function getPush() {
   if (!ready) {
-    const pub = (process.env.VAPID_PUBLIC_KEY || '').trim();
-    const priv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    const pub = env('VAPID_PUBLIC_KEY');
+    const priv = env('VAPID_PRIVATE_KEY');
     if (!pub || !priv) throw new Error('VAPID_PUBLIC_KEY یا VAPID_PRIVATE_KEY تنظیم نشده');
-    let subject = (process.env.VAPID_SUBJECT || '').trim();
-    if (subject.includes('@') && !/^(mailto:|https:)/.test(subject)) subject = 'mailto:' + subject;
-    if (!/^(mailto:.+@.+\..+|https:\/\/.+)/.test(subject)) subject = 'mailto:me@gmail.com';
+    let subject = env('VAPID_SUBJECT');
+    if (subject.includes('@') && !/^(mailto:|https:)/i.test(subject)) subject = 'mailto:' + subject;
+    if (!/^(mailto:[^@\s]+@[^@\s]+\.[^@\s]+|https:\/\/.+)/i.test(subject)) subject = 'mailto:admin@example.com';
     webpush.setVapidDetails(subject, pub, priv);
     ready = true;
   }
   return webpush;
 }
 
-/* ---------- ذخیره‌سازی: اگه Supabase تنظیم شده باشه اون، وگرنه Redis ---------- */
-const SB_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
-const SB_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+/* ---------- Supabase ---------- */
+const SB_URL = env('SUPABASE_URL').replace(/\/+$/, '').replace(/\/rest\/v1$/, '');
+// کلید جدید (sb_secret_…) اولویت داره؛ اگه کار نکرد کلید قدیمی service_role امتحان می‌شه
+const SB_KEYS = [env('SUPABASE_SECRET_KEY'), env('SUPABASE_SERVICE_ROLE_KEY')]
+  .filter((k) => k.startsWith('sb_secret_') || k.startsWith('eyJ'));
+
+function explain(status, text) {
+  let code = '', msg = text;
+  try { const j = JSON.parse(text); code = j.code || ''; msg = j.message || text; } catch {}
+  if (code === '42501' || /permission denied/i.test(msg))
+    return 'سوپابیس اجازه‌ی دسترسی به جدول subs رو نمیده (42501). فایل supabase.sql رو دوباره در SQL Editor اجرا کن (خط GRANT مهمه)';
+  if (code === 'PGRST205' || code === '42P01' || /could not find the table|does not exist/i.test(msg))
+    return 'جدول subs در سوپابیس ساخته نشده؛ فایل supabase.sql رو در SQL Editor اجرا کن';
+  if (status === 401 || /invalid api key|legacy api keys/i.test(msg))
+    return 'کلید سوپابیس معتبر نیست یا غیرفعال شده (SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY)';
+  if (status === 404) return 'آدرس SUPABASE_URL درست نیست';
+  return `Supabase ${status}: ${msg}`.slice(0, 220);
+}
 
 async function sb(path, opts = {}) {
-  const headers = { apikey: SB_KEY, 'Content-Type': 'application/json', ...opts.headers };
-  if (SB_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SB_KEY}`;
-  const r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers });
-  if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 160)}`);
-  return r;
+  let last = { status: 0, text: '' };
+  for (const key of SB_KEYS) {
+    const headers = { apikey: key, 'Content-Type': 'application/json', ...opts.headers };
+    if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`; // کلید جدید JWT نیست و Authorization نمی‌خواد
+    let r;
+    try { r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers }); }
+    catch (e) { throw new Error('اتصال به سوپابیس برقرار نشد: ' + e.message); }
+    if (r.ok) return r;
+    last = { status: r.status, text: await r.text() };
+    if (r.status !== 401) break; // فقط وقتی کلید نامعتبره سراغ کلید بعدی می‌ریم
+  }
+  throw new Error(explain(last.status, last.text));
 }
 
 const supabaseStore = {
@@ -37,39 +69,38 @@ const supabaseStore = {
   async save(user, sub) {
     await sb('subs?on_conflict=endpoint', {
       method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates' },
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify({ endpoint: sub.endpoint, user_name: user, subscription: sub }),
     });
   },
   async list(user) {
-    const r = await sb(`subs?user_name=eq.${user}&select=subscription`);
+    const r = await sb(`subs?user_name=eq.${encodeURIComponent(user)}&select=subscription`);
     return (await r.json()).map((x) => x.subscription);
   },
-  async remove(user, endpoint) {
+  async remove(_user, endpoint) {
     await sb(`subs?endpoint=eq.${encodeURIComponent(endpoint)}`, { method: 'DELETE' });
   },
 };
 
+/* ---------- Upstash Redis (جایگزین، فقط اگه Supabase تنظیم نشده باشه) ---------- */
 let redis;
-const getRedis = () => {
-  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
-  if (!url || !token) throw new Error('اطلاعات دیتابیس پیدا نشد (KV_REST_API_URL / KV_REST_API_TOKEN یا SUPABASE_*)');
-  return (redis ??= new Redis({ url, token }));
-};
+async function getRedis() {
+  const url = env('UPSTASH_REDIS_REST_URL') || env('KV_REST_API_URL');
+  const token = env('UPSTASH_REDIS_REST_TOKEN') || env('KV_REST_API_TOKEN');
+  if (!url || !token)
+    throw new Error('دیتابیس تنظیم نشده: SUPABASE_URL و SUPABASE_SECRET_KEY (یا SERVICE_ROLE_KEY) رو در Vercel بذار');
+  if (!redis) { const { Redis } = await import('@upstash/redis'); redis = new Redis({ url, token }); }
+  return redis;
+}
 
 const redisStore = {
   name: 'redis',
-  async save(user, sub) {
-    await getRedis().hset(`subs:${user}`, { [sub.endpoint]: sub });
-  },
+  async save(user, sub) { await (await getRedis()).hset(`subs:${user}`, { [sub.endpoint]: sub }); },
   async list(user) {
-    const all = (await getRedis().hgetall(`subs:${user}`)) || {};
+    const all = (await (await getRedis()).hgetall(`subs:${user}`)) || {};
     return Object.values(all).map((v) => (typeof v === 'string' ? JSON.parse(v) : v));
   },
-  async remove(user, endpoint) {
-    await getRedis().hdel(`subs:${user}`, endpoint);
-  },
+  async remove(user, endpoint) { await (await getRedis()).hdel(`subs:${user}`, endpoint); },
 };
 
-export const store = SB_URL && SB_KEY ? supabaseStore : redisStore;
+export const store = SB_URL && SB_KEYS.length ? supabaseStore : redisStore;

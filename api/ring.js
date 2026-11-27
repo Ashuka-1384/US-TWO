@@ -1,9 +1,16 @@
-import { store, USERS, other, getPush } from './_shared.js';
+import { store, USERS, other, getPush, readBody } from './_shared.js';
+
+const pushHint = (e) => {
+  if ([400, 401, 403].includes(e.statusCode))
+    return 'اشتراک اعلان طرف مقابل با کلیدهای فعلی نمی‌خونه؛ یک‌بار اپ رو روی گوشی اون باز کنه تا خودش دوباره ثبت بشه';
+  return `push ${e.statusCode || ''} ${e.body || e.message}`;
+};
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     if (req.method !== 'POST') return res.status(405).end();
-    const { from } = req.body || {};
+    const { from } = readBody(req);
     if (!USERS.includes(from)) return res.status(400).json({ error: 'درخواست نامعتبر' });
 
     const webpush = getPush();
@@ -22,9 +29,7 @@ export default async function handler(req, res) {
       }
     }));
 
-    if (sent === 0 && lastErr) {
-      return res.status(502).json({ sent: 0, error: `push ${lastErr.statusCode || ''} ${lastErr.body || lastErr.message}`.slice(0, 200) });
-    }
+    if (sent === 0 && lastErr) return res.status(502).json({ sent: 0, error: pushHint(lastErr).slice(0, 220) });
     res.json({ sent });
   } catch (e) {
     res.status(500).json({ error: e.message });

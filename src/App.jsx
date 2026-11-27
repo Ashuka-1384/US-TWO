@@ -37,17 +37,31 @@ const urlB64 = (s) => {
   const raw = atob((s + p).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 };
+const sameKey = (sub, key) => {
+  const cur = sub.options?.applicationServerKey;
+  if (!cur) return true;
+  const a = new Uint8Array(cur);
+  return a.length === key.length && a.every((v, i) => v === key[i]);
+};
+const swReady = () => Promise.race([
+  navigator.serviceWorker.ready,
+  new Promise((_, rej) => setTimeout(() => rej(new Error('سرویس‌ورکر فعال نشد؛ اپ رو ببند و دوباره باز کن')), 10000)),
+]);
 async function subscribePush(user) {
   try {
-    const reg = await navigator.serviceWorker.ready;
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('این مرورگر از Push پشتیبانی نمی‌کنه');
+    const reg = await swReady();
     const g = await fetch('/api/subscribe');
     const gd = await g.json().catch(() => ({}));
     if (!g.ok || !gd.publicKey) throw new Error(gd.error || 'سرور جواب نداد (HTTP ' + g.status + ')');
+    const key = urlB64(gd.publicKey);
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(gd.publicKey) });
+    // اگه اشتراک قدیمی با کلید VAPID دیگه‌ای ساخته شده، باید پاک و دوباره ساخته بشه
+    if (sub && !sameKey(sub, key)) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const r = await fetch('/api/subscribe', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user, subscription: sub }),
+      body: JSON.stringify({ user, subscription: sub.toJSON() }),
     });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     return 'ok';
@@ -163,7 +177,7 @@ function Panel({ user, onExit }) {
   const [detail, setDetail] = useState('');
 
   useEffect(() => {
-    if (!('Notification' in window)) return setPush(isIOS ? 'ios' : 'unsupported');
+    if (!('Notification' in window) || !('PushManager' in window)) return setPush(isIOS ? 'ios' : 'unsupported');
     if (Notification.permission === 'granted') subscribePush(user).then(setPush);
     else setPush(Notification.permission === 'denied' ? 'denied' : 'ask');
   }, [user]);
