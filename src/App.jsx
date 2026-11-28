@@ -252,6 +252,8 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
 }
 
 const CALL_TERMINAL = ['rejected', 'ended', 'missed'];
+const AGORA_CLOUD_PROXY_MODE = Number(import.meta.env.VITE_AGORA_CLOUD_PROXY_MODE || 0);
+const networkLabel = (level) => ({ 1: 'عالی', 2: 'خوب', 3: 'متوسط', 4: 'ضعیف', 5: 'خیلی ضعیف', 6: 'قطع' }[Number(level)] || 'نامشخص');
 const displayName = (id) => id === 'benita' ? 'بنیتا' : 'متین';
 const formatTime = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 
@@ -281,6 +283,8 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
   const [rtcStatus, setRtcStatus] = useState('در حال آماده‌سازی تماس');
   const [localLevel, setLocalLevel] = useState(0);
   const [remoteLevel, setRemoteLevel] = useState(0);
+  const [networkQuality, setNetworkQuality] = useState({ uplink: 0, downlink: 0 });
+  const [rtcStats, setRtcStats] = useState({ rtt: null, sendBitrate: null, receiveBitrate: null, end2EndDelay: null });
   const clientRef = useRef(null);
   const micRef = useRef(null);
   const rtcStartedRef = useRef(false);
@@ -379,8 +383,19 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       }
 
       setRtcStatus('در حال ورود به کانال صوتی');
-      const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+      // این اپ فقط صوتی است؛ انتخاب VP8 (کدک ویدئو) ضرورتی ندارد.
+      const client = AgoraRTC.createClient({ mode: 'rtc' });
       clientRef.current = client;
+
+      // در شبکه‌های محدود، حالت 5 ترافیک را از Cloud Proxy روی TLS/443 عبور می‌دهد.
+      // این گزینه به‌صورت پیش‌فرض خاموش است و فقط پس از فعال‌سازی Cloud Proxy در Agora Console باید روشن شود.
+      if ([3, 5].includes(AGORA_CLOUD_PROXY_MODE)) {
+        client.startProxyServer(AGORA_CLOUD_PROXY_MODE);
+        setRtcStatus(AGORA_CLOUD_PROXY_MODE === 5
+          ? 'اتصال از مسیر Cloud Proxy امن (TLS/443)'
+          : 'اتصال از مسیر Cloud Proxy (UDP)');
+      }
+
 
       client.on('user-joined', (remoteUser) => {
         setRemoteJoined(true);
@@ -433,11 +448,46 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
 
       client.on('connection-state-change', (currentState, previousState, reason) => {
         setRtcStatus(`وضعیت اتصال Agora: ${currentState}${reason ? ` (${reason})` : ''}`);
-        if (currentState === 'DISCONNECTED') {
+        if (currentState === 'DISCONNECTED' || currentState === 'RECONNECTING') {
           setRemoteJoined(false);
           setRemoteAudioReady(false);
           setPhase((current) => current === 'connected' ? 'connecting' : current);
+        } else if (currentState === 'CONNECTED' && remoteTracksRef.current.size > 0) {
+          // پس از reconnect، ترک موجود را دوباره در UI فعال اعلام می‌کنیم.
+          setRemoteJoined(true);
+          setRemoteAudioReady(true);
         }
+      });
+
+      client.on('network-quality', (stats) => {
+        setNetworkQuality({
+          uplink: Number(stats?.uplinkNetworkQuality) || 0,
+          downlink: Number(stats?.downlinkNetworkQuality) || 0,
+        });
+      });
+
+      client.on('peerconnection-state-change', (currentState, previousState) => {
+        if (currentState === 'failed' || currentState === 'disconnected') {
+          setRtcStatus(`ارتباط رسانه ناپایدار است: ${currentState}`);
+        } else if (currentState === 'connected' && previousState !== 'connected') {
+          setRtcStatus('ارتباط رسانه برقرار شد');
+        }
+      });
+
+      client.on('media-reconnect-start', (uid) => {
+        setRtcStatus(`در حال بازیابی جریان رسانه (UID ${uid})`);
+      });
+
+      client.on('media-reconnect-end', (uid) => {
+        setRtcStatus(`بازیابی جریان رسانه انجام شد (UID ${uid})`);
+        if ([...remoteTracksRef.current.keys()].some((remoteUid) => String(remoteUid) === String(uid))) {
+          setRemoteJoined(true);
+          setRemoteAudioReady(true);
+        }
+      });
+
+      client.on('is-using-cloud-proxy', (enabled) => {
+        setRtcStatus(enabled ? 'رسانه از Cloud Proxy عبور می‌کند' : 'رسانه از مسیر مستقیم Agora عبور می‌کند');
       });
 
       client.on('exception', (event) => {
@@ -457,7 +507,9 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       await client.join(tokenData.appId, call.channel, tokenData.token, tokenData.uid);
       setRtcStatus('به کانال وصل شدیم؛ در حال فعال‌سازی میکروفون');
       const track = await AgoraRTC.createMicrophoneAudioTrack({
-        encoderConfig: 'high_quality',
+        // پروفایل 48kHz mono / 32kbps: صدای واضح مکالمه با مصرف شبکه بسیار کمتر
+        // نسبت به high_quality (128kbps).
+        encoderConfig: 'music_standard',
         AEC: true,
         ANS: true,
         AGC: true,
@@ -549,6 +601,37 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
     return () => window.clearInterval(timer);
   }, [phase]);
 
+  // آمار RTC فقط هنگام مکالمه و با فاصله‌ی ۳ ثانیه خوانده می‌شود؛ این درخواست‌ها
+  // به API سرور نمی‌روند و مستقیماً از SDK دریافت می‌شوند.
+  useEffect(() => {
+    if (phase !== 'connected') return undefined;
+    let active = true;
+    let reading = false;
+    const readStats = () => {
+      const client = clientRef.current;
+      if (!client || reading || !active) return;
+      reading = true;
+      try {
+        const callStats = client.getRTCStats?.() || {};
+        const remoteStatsMap = client.getRemoteAudioStats?.() || {};
+        const remoteStats = Object.values(remoteStatsMap)[0] || {};
+        setRtcStats({
+          rtt: Number.isFinite(Number(callStats.RTT)) ? Number(callStats.RTT) : null,
+          sendBitrate: Number.isFinite(Number(callStats.SendBitrate)) ? Number(callStats.SendBitrate) : null,
+          receiveBitrate: Number.isFinite(Number(callStats.RecvBitrate)) ? Number(callStats.RecvBitrate) : null,
+          end2EndDelay: Number.isFinite(Number(remoteStats.end2EndDelay)) ? Number(remoteStats.end2EndDelay) : null,
+        });
+      } catch (statsError) {
+        console.debug('[Agora] stats unavailable', statsError);
+      } finally {
+        reading = false;
+      }
+    };
+    readStats();
+    const timer = window.setInterval(readStats, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [phase]);
+
   useEffect(() => () => {
     closedRef.current = true;
     leaveRtc();
@@ -616,6 +699,12 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
             <span>صدای مخاطب {remoteAudioReady ? 'دریافت شد' : 'در انتظار'}</span>
             <span>ورودی {Math.round(localLevel)}%</span>
             <span>خروجی {Math.round(remoteLevel)}%</span>
+            <span>ارسال شبکه {networkLabel(networkQuality.uplink)}</span>
+            <span>دریافت شبکه {networkLabel(networkQuality.downlink)}</span>
+            {rtcStats.rtt !== null && <span>RTT {Math.round(rtcStats.rtt)}ms</span>}
+            {rtcStats.end2EndDelay !== null && <span>تأخیر صدا {Math.round(rtcStats.end2EndDelay)}ms</span>}
+            {rtcStats.sendBitrate !== null && <span>ارسال {Math.round(rtcStats.sendBitrate / 1000)}kbps</span>}
+            {rtcStats.receiveBitrate !== null && <span>دریافت {Math.round(rtcStats.receiveBitrate / 1000)}kbps</span>}
           </div>
         )}
         {phase !== 'incoming' && phase !== 'calling' && phase !== 'error' && (
