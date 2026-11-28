@@ -15,17 +15,30 @@ export function readBody(req) {
 }
 
 /* ---------- Web Push ---------- */
+const SUBJECT_OK = /^(mailto:[^@\s]+@[^@\s]+\.[^@\s]+|https:\/\/[^\s]+)$/i;
+const SUBJECT_FAKE = /example\.(com|org|net)|localhost/i;
+
+/** Subject معتبر برای VAPID. اگر تنظیم‌شده نامعتبر بود هرگز خطا نمی‌دهیم؛ به آدرس https خود سایت برمی‌گردیم
+ *  (اپل Subject جعلی مثل example.com را رد می‌کند، ولی آدرس https واقعی را می‌پذیرد). */
+export function resolveVapidSubject() {
+  let subject = env('VAPID_SUBJECT');
+  if (subject.includes('@') && !/^(mailto:|https:)/i.test(subject)) subject = 'mailto:' + subject;
+  if (SUBJECT_OK.test(subject) && !SUBJECT_FAKE.test(subject)) return { subject, warning: null };
+  const host = env('VERCEL_PROJECT_PRODUCTION_URL') || env('VERCEL_URL');
+  const fallback = host ? `https://${host}` : 'mailto:admin@example.com';
+  return {
+    subject: fallback,
+    warning: 'VAPID_SUBJECT نامعتبر/خالی است و موقتاً از ' + fallback + ' استفاده شد؛ برای آیفون یک ایمیل واقعی (mailto:you@gmail.com) در Vercel بگذار',
+  };
+}
+
 let ready = false;
 export function getPush() {
   if (!ready) {
     const pub = env('VAPID_PUBLIC_KEY');
     const priv = env('VAPID_PRIVATE_KEY');
     if (!pub || !priv) throw new Error('VAPID_PUBLIC_KEY یا VAPID_PRIVATE_KEY تنظیم نشده');
-    let subject = env('VAPID_SUBJECT');
-    if (subject.includes('@') && !/^(mailto:|https:)/i.test(subject)) subject = 'mailto:' + subject;
-    // اپل (iOS) اشتراک‌هایی با Subject جعلی مثل example.com را رد می‌کند؛ پس اینجا به‌جای جایگزین کردن بی‌صدا، خطای واضح می‌دهیم.
-    if (!/^(mailto:[^@\s]+@[^@\s]+\.[^@\s]+|https:\/\/.+)/i.test(subject) || /example\.(com|org|net)|localhost/i.test(subject))
-      throw new Error('VAPID_SUBJECT باید یک ایمیل واقعی (مثل mailto:you@gmail.com) یا آدرس https واقعی باشد؛ مقدارهای نمونه مثل example.com را اپل رد می‌کند');
+    const subject = resolveVapidSubject().subject;
     webpush.setVapidDetails(subject, pub, priv);
     ready = true;
   }

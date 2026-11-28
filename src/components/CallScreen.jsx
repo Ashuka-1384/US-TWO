@@ -164,16 +164,18 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     return sessionRef.current;
   }, [handleRtc, initialCall.channel, initialCall.id, user]);
 
-  /* ---- شروع: تماس‌گیرنده همان لحظه آماده‌سازی و ورود به کانال را شروع می‌کند ---- */
-  useEffect(() => {
-    if (startedRef.current) return;
+  /* ---- تماس‌گیرنده: بعد از پاسخ مخاطب وارد کانال می‌شود (SDK از قبل پیش‌بارگذاری شده است) ---- */
+  const beginCallerRtc = useCallback(() => {
+    if (startedRef.current || closedRef.current) return;
     startedRef.current = true;
-    if (direction === 'outgoing') {
-      ensureSession().start().catch((e) => { if (!closedRef.current) fail(describeRtcError(e)); });
-    } else {
-      preloadAgora(); // برای پاسخ سریع‌تر
-    }
-  }, [direction, ensureSession, fail]);
+    setPhase((p) => (p === 'calling' ? 'connecting' : p));
+    const session = ensureSession();
+    session.start()
+      .then(() => session.publish())
+      .catch((e) => { if (!closedRef.current) fail(describeRtcError(e)); });
+  }, [ensureSession, fail]);
+
+  useEffect(() => { preloadAgora(); }, []);
 
   /* ---- polling وضعیت تماس (همچنین heartbeat سمت سرور) ---- */
   useEffect(() => {
@@ -187,10 +189,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
         const latest = data?.call;
         if (stopped || !latest) { if (!stopped) schedule(); return; }
         setCall((current) => (current?.status === latest.status ? current : { ...current, ...latest }));
-        if (direction === 'outgoing' && latest.status === 'accepted') {
-          setPhase((p) => (p === 'calling' ? 'connecting' : p));
-          publishNow();
-        }
+        if (direction === 'outgoing' && latest.status === 'accepted') beginCallerRtc();
         if (TERMINAL.includes(latest.status)) {
           finish(latest.status === 'rejected' ? 'rejected' : latest.status === 'missed' ? 'missed' : 'ended');
           return;
@@ -205,7 +204,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     pollNowRef.current = tick;
     tick();
     return () => { stopped = true; clearTimeout(timer); pollNowRef.current = null; };
-  }, [direction, finish, initialCall.id, publishNow, user]);
+  }, [beginCallerRtc, direction, finish, initialCall.id, user]);
 
   /* ---- مشتق کردن فاز «برقرار» از وضعیت واقعی رسانه ---- */
   useEffect(() => {
@@ -407,6 +406,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
           </>
         )}
         {phase === 'error' && <p className="call-error">{error}</p>}
+        {phase === 'error' && status && <p className="rtc-status">{status}</p>}
         {direction === 'outgoing' && call.pushWarning && phase === 'calling' && <p className="call-warning">{call.pushWarning}</p>}
         {phase === 'connecting' && <span className="call-loader" aria-label="در حال اتصال" />}
       </div>

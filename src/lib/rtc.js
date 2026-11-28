@@ -56,22 +56,26 @@ export function describeRtcError(error) {
 
 /* میکروفون: AEC + کاهش نویز + AGC (کنترل خودکار بلندی) هر سه روشن.
  * AGC قبلاً خاموش بود و باعث می‌شد صدای گوینده کم و ناپایدار برسد. */
-async function createMic(A, extra = {}) {
-  const base = {
-    AEC: true,
-    ANS: true,
-    AGC: true,
-    encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: AUDIO.bitrate },
-    ...extra,
-  };
-  try {
-    return await A.createMicrophoneAudioTrack(base);
-  } catch (error) {
-    const text = String(error?.code || '') + ' ' + String(error?.message || error);
-    if (PERMISSION_RE.test(text) || NO_DEVICE_RE.test(text) || BUSY_RE.test(text)) throw error;
-    // بعضی دستگاه‌ها پروفایل سفارشی را نمی‌پذیرند؛ با پروفایل استاندارد دوباره تلاش کن.
-    return A.createMicrophoneAudioTrack({ ...base, encoderConfig: 'music_standard' });
+async function createMic(A) {
+  const flags = { AEC: true, ANS: true, AGC: true };
+  const attempts = [
+    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: AUDIO.bitrate } }),
+    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: 'music_standard' }),
+    () => A.createMicrophoneAudioTrack(), // پیش‌فرض‌های خود Agora؛ سازگارترین حالت
+  ];
+  let last;
+  for (const attempt of attempts) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const text = String(error?.code || '') + ' ' + String(error?.message || error);
+      // خطای مجوز/نبودن/اشغال بودن میکروفون با تلاش دوباره حل نمی‌شود
+      if (PERMISSION_RE.test(text) || NO_DEVICE_RE.test(text) || BUSY_RE.test(text)) throw error;
+      last = error;
+      console.warn('[rtc] mic profile failed, trying next', error);
+    }
   }
+  throw last;
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,7 +154,7 @@ export class RtcSession {
       try { client.startProxyServer(AUDIO.proxyMode); } catch {}
     }
     this.bind(client, token);
-    A.onMicrophoneChanged = this.deviceChanged;
+    try { A.onMicrophoneChanged = this.deviceChanged; } catch {}
 
     this.emit('status', 'در حال ورود به کانال صوتی');
     await client.join(token.appId, this.channel, token.token, token.uid);
@@ -307,7 +311,7 @@ export class RtcSession {
     this.closed = true;
     this.markJoined();
     for (const off of this.globalOff.splice(0)) { try { off(); } catch {} }
-    if (this.A && this.A.onMicrophoneChanged === this.deviceChanged) this.A.onMicrophoneChanged = undefined;
+    try { if (this.A && this.A.onMicrophoneChanged === this.deviceChanged) this.A.onMicrophoneChanged = undefined; } catch {}
     const mic = this.mic;
     const client = this.client;
     this.mic = null;
