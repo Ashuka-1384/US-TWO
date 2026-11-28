@@ -198,3 +198,33 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .audio-resume:active { transform: scale(.97); }
 
 .push-ready { color: #d8ffe8; opacity: .9; }
+
+
+/* کنترل صدای خروجی و وضعیت تست Push */
+.volume-control {
+  width: min(82vw, 18rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .35rem;
+  margin-top: .15rem;
+  color: #ffffffd9;
+  font-size: .78rem;
+}
+.volume-control input[type=range] {
+  width: 100%;
+  accent-color: #ffffff;
+  cursor: pointer;
+}
+.call-warning {
+  max-width: min(88vw, 28rem);
+  padding: .6rem .9rem;
+  border: 1px solid #ffd16666;
+  border-radius: 14px;
+  background: #ffd16618;
+  color: #fff1c2;
+  font-size: .76rem;
+  line-height: 1.8;
+  text-align: center;
+}
+.push-test-status { max-width: 26rem; overflow-wrap: anywhere; }
