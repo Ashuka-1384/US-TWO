@@ -50,7 +50,7 @@ const swReady = () => Promise.race([
   navigator.serviceWorker.ready,
   new Promise((_, rej) => setTimeout(() => rej(new Error('سرویس‌ورکر فعال نشد؛ اپ رو ببند و دوباره باز کن')), 10000)),
 ]);
-async function subscribePush(user, forceRenew = false) {
+async function subscribePush(user) {
   try {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('این مرورگر از Push پشتیبانی نمی‌کنه');
     const reg = await swReady();
@@ -60,23 +60,13 @@ async function subscribePush(user, forceRenew = false) {
     const key = urlB64(gd.publicKey);
     let sub = await reg.pushManager.getSubscription();
     // اگه اشتراک قدیمی با کلید VAPID دیگه‌ای ساخته شده، باید پاک و دوباره ساخته بشه
-    if (sub && (forceRenew || !sameKey(sub, key))) { await sub.unsubscribe(); sub = null; }
+    if (sub && !sameKey(sub, key)) { await sub.unsubscribe(); sub = null; }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const r = await fetch('/api/subscribe', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
       body: JSON.stringify({ user, subscription: sub.toJSON() }),
     });
-    const saved = await r.json().catch(() => ({}));
-    if (!r.ok || !saved.ok) throw new Error(saved.error || 'ثبت اشتراک روی سرور ناموفق بود (HTTP ' + r.status + ')');
-
-    // فقط پاسخ موفق POST کافی نیست؛ مطمئن شو اشتراک واقعاً در دیتابیس همان حساب ثبت شده.
-    const verifyUrl = `/api/subscribe?user=${encodeURIComponent(user)}&endpoint=${encodeURIComponent(sub.endpoint)}`;
-    const verifyResponse = await fetch(verifyUrl, { cache: 'no-store' });
-    const verified = await verifyResponse.json().catch(() => ({}));
-    if (!verifyResponse.ok || verified.registered !== true) {
-      throw new Error(verified.error || 'اشتراک اعلان در دیتابیس تأیید نشد؛ دوباره تلاش کن');
-    }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
     return 'ok';
   } catch (e) { return 'error:' + (e.message || e); }
 }
@@ -196,7 +186,6 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
   const isB = user === 'benita';
   const [push, setPush] = useState('checking');
   const [pushBusy, setPushBusy] = useState(false);
-  const [pushTestStatus, setPushTestStatus] = useState('');
 
   useEffect(() => {
     if (!('Notification' in window) || !('PushManager' in window)) {
@@ -220,36 +209,12 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
   const enable = async () => {
     if (pushBusy) return;
     setPushBusy(true);
-    setPushTestStatus('');
     try {
       const permission = await Notification.requestPermission();
       if (permission === 'granted') navigator.storage?.persist?.();
-      setPush(permission === 'granted' ? await subscribePush(user, true) : 'denied');
+      setPush(permission === 'granted' ? await subscribePush(user) : 'denied');
     } catch (error) {
       setPush('error:' + (error?.message || 'ثبت اعلان ناموفق بود'));
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
-  const sendTestPush = async () => {
-    if (pushBusy) return;
-    setPushBusy(true);
-    setPushTestStatus('در حال ارسال اعلان آزمایشی…');
-    try {
-      const response = await fetch('/api/push-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({ user }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.sent) throw new Error(data.error || 'اعلان آزمایشی ارسال نشد');
-      setPushTestStatus(`اعلان آزمایشی به ${data.sent} دستگاه ارسال شد؛ اگر آن را دریافت نکردی، مجوز اعلان سیستم‌عامل را بررسی کن`);
-    } catch (error) {
-      const message = error?.message || 'ارسال اعلان آزمایشی ناموفق بود';
-      setPushTestStatus(message);
-      if (/400|401|403|404|410|VAPID|اشتراک/i.test(message)) setPush(`error:${message}`);
     } finally {
       setPushBusy(false);
     }
@@ -283,15 +248,7 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
           </button>
         )}
         {hint && <p className="hint">{hint}</p>}
-        {push === 'ok' && (
-          <>
-            <p className="hint push-ready">اشتراک اعلان این دستگاه روی سرور ثبت و تأیید شده است ✓</p>
-            <button className="pill" onClick={sendTestPush} disabled={pushBusy}>
-              {pushBusy ? 'در حال بررسی…' : 'آزمایش دریافت اعلان 🔔'}
-            </button>
-          </>
-        )}
-        {pushTestStatus && <p className="hint push-test-status">{pushTestStatus}</p>}
+        {push === 'ok' && <p className="hint push-ready">اعلان تماس روی این دستگاه ثبت شده است ✓</p>}
         {push === 'checking' && <p className="hint">در حال بررسی وضعیت اعلان تماس…</p>}
       </div>
     </main>
@@ -777,7 +734,6 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
           <p className="rtc-status">{rtcStatus}</p>
         )}
         {phase === 'error' && <p className="call-error">{error}</p>}
-        {direction === 'outgoing' && call.pushWarning && <p className="call-warning">{call.pushWarning}</p>}
         {phase === 'connecting' && <span className="call-loader" aria-label="در حال اتصال" />}
       </div>
       <div className="acts call-actions">
@@ -883,13 +839,8 @@ export default function App() {
         throw new Error(data.error || 'درخواست تماس ثبت نشد');
       }
       // حتی اگر Push ارسال نشود، inbox polling طرف مقابل می‌تواند تماس را دریافت کند.
-      const pushWarning = data.sent > 0
-        ? (data.failed > 0 ? `اعلان به ${data.sent} دستگاه از ${data.devices} دستگاه ارسال شد؛ برخی دستگاه‌ها پاسخ ندادند.` : '')
-        : data.pushStatus === 'not_registered'
-          ? 'اعلان گوشی مقصد هنوز ثبت نشده؛ مخاطب باید وارد برنامه شود و «فعال‌سازی اعلان تماس» را بزند.'
-          : `ارسال اعلان ناموفق بود${data.pushError ? `: ${data.pushError}` : ''}. اگر برنامه مخاطب باز باشد، تماس از مسیر آنلاین دریافت می‌شود.`;
-      setActiveCall({ ...data.call, direction: 'outgoing', pushWarning });
-      setStatusMessage('');
+      setActiveCall({ ...data.call, direction: 'outgoing' });
+      setStatusMessage(data.sent > 0 ? '' : 'اعلان Push ثبت نشده؛ در صورت باز بودن اپ، تماس از مسیر آنلاین دریافت می‌شود');
     } catch (error) {
       setStatusMessage(error.message || 'شروع تماس ناموفق بود');
       window.setTimeout(() => setStatusMessage(''), 7000);

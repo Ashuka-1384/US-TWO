@@ -198,17 +198,3 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .audio-resume:active { transform: scale(.97); }
 
 .push-ready { color: #d8ffe8; opacity: .9; }
-
-
-
-.call-warning {
-  max-width: min(88vw, 28rem);
-  padding: .6rem .9rem;
-  border: 1px solid #ffd16666;
-  border-radius: 14px;
-  background: #ffd16618;
-  color: #fff1c2;
-  font-size: .76rem;
-  line-height: 1.8;
-  text-align: center;
-}
