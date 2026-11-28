@@ -32,8 +32,10 @@ export default async function handler(req, res) {
     if (![call.from_user, call.to_user].includes(user)) {
       return res.status(403).json({ error: 'این کاربر عضو تماس نیست' });
     }
-    if (call.status !== 'accepted') {
-      return res.status(409).json({ error: 'برای ساخت Token باید تماس ابتدا پاسخ داده شود' });
+    // Token هم برای تماس در حال زنگ و هم پاسخ‌داده‌شده صادر می‌شود تا هر دو طرف بتوانند همزمان با پاسخ،
+    // کتابخانه، میکروفون و ورود به کانال را آماده کنند (اتصال سریع‌تر). انتشار صدا تا پاسخ طرف مقابل انجام نمی‌شود.
+    if (!['ringing', 'accepted'].includes(call.status)) {
+      return res.status(409).json({ error: 'این تماس دیگر فعال نیست' });
     }
     if (!call.channel || call.channel.length > 64) {
       return res.status(400).json({ error: 'کانال تماس معتبر نیست' });
