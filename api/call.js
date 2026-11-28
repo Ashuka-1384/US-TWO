@@ -12,19 +12,34 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function sendCallPush(from, callId) {
   const to = other(from);
-  const webpush = getPush();
-  const subscriptions = await store.list(to);
+  let subscriptions = [];
   let lastError = null;
+  try {
+    subscriptions = await store.list(to);
+  } catch (error) {
+    return { sent: 0, devices: 0, failed: 0, lastError: error };
+  }
+
+  // تماس نباید فقط به دلیل تنظیم نبودن Push شکست بخورد؛ inbox polling هنوز کار می‌کند.
+  if (!subscriptions.length) return { sent: 0, devices: 0, failed: 0, lastError: null };
+
+  let webpush;
+  try {
+    webpush = getPush();
+  } catch (error) {
+    return { sent: 0, devices: subscriptions.length, failed: subscriptions.length, lastError: error };
+  }
 
   const send = async (subscription, seq) => {
     const apple = isApple(subscription);
     const payload = JSON.stringify({
+      type: 'incoming-call',
       from,
       callId,
       ts: Date.now(),
       seq,
       loop: !apple,
-      tag: apple ? `call-${callId}-${seq}` : `call-${callId}`, 
+      tag: apple ? `call-${callId}-${seq}` : `call-${callId}`,
     });
     try {
       await webpush.sendNotification(subscription, payload, {
@@ -34,28 +49,26 @@ async function sendCallPush(from, callId) {
       });
       return true;
     } catch (error) {
+      lastError = error;
       if (error.statusCode === 404 || error.statusCode === 410) {
         await store.remove(to, subscription.endpoint).catch(() => {});
-      } else {
-        lastError = error;
       }
       return false;
     }
   };
 
-  const first = await Promise.all(subscriptions.map((s) => send(s, 0)));
+  const first = await Promise.all(subscriptions.map((subscription) => send(subscription, 0)));
   const sent = first.filter(Boolean).length;
-  const appleSubscriptions = subscriptions.filter((s, i) => first[i] && isApple(s));
+  const appleSubscriptions = subscriptions.filter((subscription, index) => first[index] && isApple(subscription));
 
   if (appleSubscriptions.length && APPLE_BURSTS > 1) {
     const rest = (async () => {
-      for (let seq = 1; seq < APPLE_BURSTS; seq++) {
+      for (let seq = 1; seq < APPLE_BURSTS; seq += 1) {
         await sleep(APPLE_GAP_MS);
-        // اگر کاربر پاسخ داده، رد کرده یا تماس منقضی شده است، اعلان اضافه نفرست.
         const current = await store.getCall(callId).catch(() => null);
         if (!current || current.status !== 'ringing' ||
             Date.now() - new Date(current.created_at || Date.now()).getTime() >= RING_TIMEOUT_MS) break;
-        await Promise.all(appleSubscriptions.map((s) => send(s, seq)));
+        await Promise.all(appleSubscriptions.map((subscription) => send(subscription, seq)));
       }
     })().catch(() => {});
 
@@ -68,7 +81,7 @@ async function sendCallPush(from, callId) {
     }
   }
 
-  return { sent, lastError };
+  return { sent, devices: subscriptions.length, failed: subscriptions.length - sent, lastError };
 }
 
 const isTerminal = (status) => ['rejected', 'ended', 'missed'].includes(status);
@@ -158,13 +171,28 @@ export default async function handler(req, res) {
         from_seen_at: new Date().toISOString(),
       });
 
+      // خطای Push نباید تماس ثبت‌شده را از بین ببرد؛ تماس آنلاین همچنان قابل دریافت است.
       const pushResult = await sendCallPush(from, id);
-      // نبودن اشتراک Push نباید تماس را فوراً از بین ببرد؛ اگر مخاطب آنلاین باشد،
-      // مسیر inbox آن را دریافت می‌کند. تماس فقط بعد از پایان مهلت زنگ، missed می‌شود.
       const pushError = pushResult.lastError
-        ? [pushResult.lastError.statusCode, pushResult.lastError.body || pushResult.lastError.message].filter(Boolean).join(' ').slice(0, 220)
+        ? [400, 401, 403].includes(pushResult.lastError.statusCode)
+          ? 'اشتراک اعلان گوشی مقصد با کلید فعلی سازگار نیست؛ در گوشی مقصد اعلان را دوباره فعال کن.'
+          : [pushResult.lastError.statusCode, pushResult.lastError.body || pushResult.lastError.message].filter(Boolean).join(' ').slice(0, 220)
         : null;
-      return res.status(200).json({ call, sent: pushResult.sent, pushError });
+      const pushStatus = pushResult.devices === 0 && !pushResult.lastError
+        ? 'not_registered'
+        : pushResult.sent === 0
+          ? 'failed'
+          : pushResult.failed > 0
+            ? 'partial'
+            : 'sent';
+      return res.status(200).json({
+        call,
+        sent: pushResult.sent,
+        devices: pushResult.devices,
+        failed: pushResult.failed,
+        pushStatus,
+        pushError,
+      });
     }
 
     if (!callId) return res.status(400).json({ error: 'شناسه تماس ارسال نشده' });

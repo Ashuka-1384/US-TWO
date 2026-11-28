@@ -121,6 +121,19 @@ self.addEventListener('push', (event) => {
   const sentAt = Number(data.ts) || 0;
 
   event.waitUntil((async () => {
+    if (data.type === 'push-test') {
+      await self.registration.showNotification(data.title || 'اعلان آزمایشی', {
+        body: data.body || 'اعلان آزمایشی با موفقیت دریافت شد',
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        tag: `push-test-${Number(data.ts) || Date.now()}`,
+        renotify: true,
+        lang: 'fa',
+        dir: 'rtl',
+        data: { type: 'push-test' },
+      });
+      return;
+    }
     if (!callId || !from || await isCallStopped(callId)) return;
     // تماس‌ها پس از ۴۵ ثانیه منقضی می‌شوند؛ اعلان قدیمی نباید گوشی را بی‌دلیل به صدا درآورد.
     if (sentAt && Date.now() - sentAt > CALL_TIMEOUT_MS) return;
@@ -167,6 +180,11 @@ self.addEventListener('notificationclick', (event) => {
   notification.close();
 
   event.waitUntil((async () => {
+    if (notification.data?.type === 'push-test') {
+      const testWindows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (testWindows.length) return testWindows[0].focus();
+      return self.clients.openWindow('/');
+    }
     await rememberStopped(callId);
     await closeCallNotifications(callId);
     try { await self.navigator?.clearAppBadge?.(); } catch {}
