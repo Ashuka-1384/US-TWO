@@ -8,11 +8,11 @@
     }
   ],
   "functions": {
-    "api/call.js": {
+    "api/ring.js": {
       "maxDuration": 30
     },
-    "api/push-test.js": {
-      "maxDuration": 15
+    "api/call.js": {
+      "maxDuration": 30
     }
   }
 }
