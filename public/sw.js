@@ -1,116 +1,225 @@
-/* ---------- ابزارها ---------- */
-const TAG = 'ring';
-// الگوی ویبره‌ی یک «زنگ»: لرزش ← مکث ← لرزش ← مکث ← لرزش
-const VIBRATE = [500, 200, 500, 200, 500];
-const RING_EVERY_MS = 3000; // هر چند ثانیه زنگ تکرار بشه
-const RING_TIMES = 7;       // حداکثر چند بار تکرار (≈ ۲۱ ثانیه)
+/* Service Worker — background incoming-call notifications */
+const META_CACHE = 'us-two-meta';
+const STOP_CACHE = 'us-two-call-stops-v1';
+const VIBRATE = [450, 180, 450, 180, 450];
+const RING_EVERY_MS = 2800;
+const RING_TIMES = 7;
+const CALL_TIMEOUT_MS = 45_000;
+const stoppedCalls = new Set();
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const urlB64 = (s) => {
-  const p = '='.repeat((4 - (s.length % 4)) % 4);
-  const raw = atob((s + p).replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const urlB64 = (value) => {
+  const padding = '='.repeat((4 - (value.length % 4)) % 4);
+  const raw = atob((value + padding).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
 };
 
-// اسم کاربر رو صفحه‌ی اپ توی Cache ذخیره می‌کنه (سرویس‌ورکر به localStorage دسترسی نداره)
-const getWho = async () => {
+const stopKey = (callId) => new Request(new URL(`/__call-stop/${encodeURIComponent(callId)}`, self.location.origin));
+
+async function rememberStopped(callId) {
+  if (!callId) return;
+  stoppedCalls.add(callId);
+  // Cache Storage وضعیت بستن اعلان را بین اجرای مجدد Service Worker نگه می‌دارد.
   try {
-    const r = await (await caches.open('us-two-meta')).match('/__who');
-    return r ? (await r.text()).trim() : '';
-  } catch { return ''; }
-};
-
-let stopRing = false; // وقتی کاربر اعلان رو زد یا بست، تکرار زنگ متوقف می‌شه
-
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
-
-function show(d) {
-  const fromBenita = d.from === 'benita';
-  return self.registration.showNotification(fromBenita ? 'بنیتا' : 'متین', {
-    body: fromBenita ? 'داره بهت زنگ می‌زنه 📞' : 'کارت داره ❤️',
-    icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
-    vibrate: VIBRATE,        // ← ویبره هم‌زمان با نمایش اعلان (اندروید)
-    silent: false,
-    tag: d.tag || TAG,       // آیفون: هر اعلان تگ جدا دارد تا iOS هر بار دوباره هشدار/لرزش بده
-    renotify: true,
-    lang: 'fa',
-    dir: 'rtl',          // هر بار نمایش مجدد، دوباره صدا و ویبره می‌ده
-    requireInteraction: true,
-    timestamp: Date.now(),
-    data: { from: d.from, callId: d.callId },
-  });
+    const cache = await caches.open(STOP_CACHE);
+    await cache.put(stopKey(callId), new Response(String(Date.now())));
+    const keys = await cache.keys();
+    while (keys.length > 100) await cache.delete(keys.shift());
+  } catch {}
+  while (stoppedCalls.size > 100) stoppedCalls.delete(stoppedCalls.values().next().value);
 }
 
+async function isCallStopped(callId) {
+  if (!callId) return false;
+  if (stoppedCalls.has(callId)) return true;
+  try {
+    const cache = await caches.open(STOP_CACHE);
+    const key = stopKey(callId);
+    const response = await cache.match(key);
+    if (!response) return false;
+    const stoppedAt = Number(await response.text());
+    if (Number.isFinite(stoppedAt) && Date.now() - stoppedAt < 60_000) {
+      stoppedCalls.add(callId);
+      return true;
+    }
+    await cache.delete(key);
+  } catch {}
+  return false;
+}
+
+const getWho = async () => {
+  try {
+    const cache = await caches.open(META_CACHE);
+    const response = await cache.match('/__who');
+    return response ? (await response.text()).trim() : '';
+  } catch {
+    return '';
+  }
+};
+
+async function callIsRinging(callId) {
+  if (!callId) return false;
+  try {
+    const response = await fetch(`/api/call?id=${encodeURIComponent(callId)}`, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (response.status === 404) return false;
+    if (!response.ok) return true; // اختلال موقت شبکه نباید زنگ را بی‌دلیل قطع کند
+    const data = await response.json();
+    return data.call?.status === 'ringing';
+  } catch {
+    return true;
+  }
+}
+
+async function closeCallNotifications(callId) {
+  try {
+    const notifications = await self.registration.getNotifications();
+    notifications
+      .filter((notification) => notification.data?.callId === callId)
+      .forEach((notification) => notification.close());
+  } catch {}
+}
+
+async function showCallNotification(data) {
+  const fromBenita = data.from === 'benita';
+  const callId = data.callId;
+  const options = {
+    body: fromBenita ? 'بنیتا داره بهت زنگ می‌زنه 📞' : 'متین داره بهت زنگ می‌زنه 📞',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    vibrate: VIBRATE,
+    silent: false,
+    tag: data.tag || `call-${callId}`,
+    renotify: true,
+    lang: 'fa',
+    dir: 'rtl',
+    requireInteraction: true,
+    timestamp: Number(data.ts) || Date.now(),
+    data: { from: data.from, callId },
+  };
+
+  await self.registration.showNotification(fromBenita ? 'بنیتا' : 'متین', options);
+  try { await self.navigator?.setAppBadge?.(1); } catch {}
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener('push', (event) => {
-  let d = {};
-  try { d = event.data ? event.data.json() : {}; } catch {}
-  stopRing = false;
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch {}
+
+  const callId = typeof data.callId === 'string' ? data.callId : '';
+  const from = data.from === 'benita' || data.from === 'matin' ? data.from : '';
+  const sentAt = Number(data.ts) || 0;
 
   event.waitUntil((async () => {
-    let list = [];
+    if (!callId || !from || await isCallStopped(callId)) return;
+    // تماس‌ها پس از ۴۵ ثانیه منقضی می‌شوند؛ اعلان قدیمی نباید گوشی را بی‌دلیل به صدا درآورد.
+    if (sentAt && Date.now() - sentAt > CALL_TIMEOUT_MS) return;
+    // اعلان را پیش از هر درخواست شبکه نمایش بده؛ Safari/iOS به نمایش فوری Push نیاز دارد.
+    await showCallNotification({ ...data, from, callId });
+
+    // اگر تماس قبل از تحویل Push پاسخ داده یا منقضی شده باشد، همان اعلان را ببند.
+    if (!(await callIsRinging(callId)) || await isCallStopped(callId)) {
+      await closeCallNotifications(callId);
+      return;
+    }
+
     try {
-      list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      list.forEach((c) => c.postMessage({ type: 'ring', from: d.from, callId: d.callId }));
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      windows.forEach((client) => client.postMessage({ type: 'ring', from, callId }));
     } catch {}
 
-    await show(d); // همیشه اعلان نشون بده (برای iOS و Chrome اجباریه؛ iOS بدون اعلان، اشتراک رو لغو می‌کنه)
+    // در اندروید، اعلان با همان شناسه به‌روزرسانی می‌شود تا تا زمان پاسخ، هشدار تکرار شود.
+    // این حلقه محدود است و با بستن اعلان، پاسخ به تماس یا پایان مهلت زنگ متوقف خواهد شد.
+    if (data.loop === false) return;
+    const tag = data.tag || `call-${callId}`;
 
-    // زنگ ممتد: تا وقتی کاربر اعلان رو نبسته/نزده، هر چند ثانیه دوباره می‌لرزه و زنگ می‌خوره.
-    // اگه اپ همین الان جلوی چشمه (صفحه‌ی «تماس ورودی» خودش صدا و ویبره داره) یا پیام قدیمیه، تکرار نمی‌کنیم.
-    const focused = list.some((c) => c.focused);
-    const stale = d.ts && Date.now() - d.ts > 30000;
-    if (d.loop === false || focused || stale) return;
-
-    for (let i = 0; i < RING_TIMES; i++) {
+    for (let attempt = 0; attempt < RING_TIMES; attempt += 1) {
       await sleep(RING_EVERY_MS);
-      if (stopRing) break;
-      const open = await self.registration.getNotifications({ tag: TAG });
-      if (!open.length) break; // کاربر اعلان رو بسته
-      await show(d);
+      if (await isCallStopped(callId)) break;
+
+      if (!(await callIsRinging(callId))) {
+        await rememberStopped(callId);
+        await closeCallNotifications(callId);
+        break;
+      }
+
+      const notifications = await self.registration.getNotifications({ tag });
+      if (!notifications.length) break; // اعلان توسط کاربر بسته شده است
+      await showCallNotification({ ...data, from, callId, tag });
     }
   })());
 });
 
 self.addEventListener('notificationclick', (event) => {
-  stopRing = true;
-  event.notification.close();
+  const notification = event.notification;
+  const callId = notification.data?.callId;
+  const from = notification.data?.from;
+  notification.close();
+
   event.waitUntil((async () => {
-    // آیفون: چند اعلان پشت‌سرهم می‌رسه؛ با یک ضربه همه‌شون بسته بشن
-    try { (await self.registration.getNotifications()).forEach((n) => n.close()); } catch {}
-    const l = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const callId = event.notification.data?.callId;
-    if (l.length) {
+    await rememberStopped(callId);
+    await closeCallNotifications(callId);
+    try { await self.navigator?.clearAppBadge?.(); } catch {}
+
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (windows.length) {
+      const client = windows[0];
       try {
-        l[0].postMessage({ type: 'ring', from: event.notification.data?.from, callId });
-        return await l[0].focus();
+        client.postMessage({ type: 'ring', from, callId });
+        return await client.focus();
       } catch {}
     }
+
     const target = callId ? `/?call=${encodeURIComponent(callId)}` : '/';
     return self.clients.openWindow(target);
   })());
 });
 
-self.addEventListener('notificationclose', () => { stopRing = true; });
+self.addEventListener('notificationclose', (event) => {
+  const callId = event.notification?.data?.callId;
+  event.waitUntil((async () => {
+    if (!callId) return;
+    // جایگزینی اعلان هم‌برچسب ممکن است اعلان قبلی را ببندد؛ فقط وقتی هیچ اعلان
+    // دیگری برای همین تماس باقی نمانده، فرض می‌کنیم کاربر هشدار را بسته است.
+    await sleep(120);
+    const remaining = await self.registration.getNotifications();
+    if (!remaining.some((notification) => notification.data?.callId === callId)) {
+      await rememberStopped(callId);
+    }
+  })());
+});
 
-/* اگه مرورگر اشتراک اعلان رو عوض یا منقضی کرد، خودش بدون باز شدن اپ دوباره ثبتش می‌کنه */
+/* در صورت تغییر یا انقضای اشتراک، پس از دریافت هویت ذخیره‌شده دوباره ثبتش کن. */
 self.addEventListener('pushsubscriptionchange', (event) => {
   event.waitUntil((async () => {
     const user = await getWho();
     if (!user) return;
-    let sub = event.newSubscription;
-    if (!sub) {
-      const { publicKey } = await (await fetch('/api/subscribe')).json();
-      sub = await self.registration.pushManager.subscribe({
+
+    let subscription = event.newSubscription;
+    if (!subscription) {
+      const response = await fetch('/api/subscribe', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || !data.publicKey) throw new Error(data.error || 'VAPID key unavailable');
+      subscription = await self.registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlB64(publicKey),
+        applicationServerKey: urlB64(data.publicKey),
       });
     }
+
     await fetch('/api/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user, subscription: sub.toJSON() }),
+      body: JSON.stringify({ user, subscription: subscription.toJSON() }),
     });
-  })().catch(() => {}));
+  })().catch((error) => console.warn('[Push] resubscribe failed', error)));
 });

@@ -213,6 +213,8 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
       const permission = await Notification.requestPermission();
       if (permission === 'granted') navigator.storage?.persist?.();
       setPush(permission === 'granted' ? await subscribePush(user) : 'denied');
+    } catch (error) {
+      setPush('error:' + (error?.message || 'ثبت اعلان ناموفق بود'));
     } finally {
       setPushBusy(false);
     }
@@ -246,6 +248,8 @@ function Panel({ user, onExit, onCall, callBusy, statusMessage }) {
           </button>
         )}
         {hint && <p className="hint">{hint}</p>}
+        {push === 'ok' && <p className="hint push-ready">اعلان تماس روی این دستگاه ثبت شده است ✓</p>}
+        {push === 'checking' && <p className="hint">در حال بررسی وضعیت اعلان تماس…</p>}
       </div>
     </main>
   );
@@ -296,6 +300,19 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
 
   const peer = call?.from_user === user ? call?.to_user : call?.from_user;
   const peerName = displayName(peer);
+
+  useEffect(() => {
+    const restoreAudioOnReturn = () => {
+      if (document.visibilityState !== 'visible' || closedRef.current) return;
+      try { AgoraRTC.resumeAudioContext?.(); } catch {}
+      if (ctx?.state === 'suspended') ctx.resume().catch(() => {});
+      for (const track of remoteTracksRef.current.values()) {
+        try { track.play(); } catch {}
+      }
+    };
+    document.addEventListener('visibilitychange', restoreAudioOnReturn);
+    return () => document.removeEventListener('visibilitychange', restoreAudioOnReturn);
+  }, []);
 
   useEffect(() => {
     const autoplayFailed = () => {
@@ -508,9 +525,9 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       await client.join(tokenData.appId, call.channel, tokenData.token, tokenData.uid);
       setRtcStatus('به کانال وصل شدیم؛ در حال فعال‌سازی میکروفون');
       const track = await AgoraRTC.createMicrophoneAudioTrack({
-        // پروفایل 48kHz mono / 32kbps: صدای واضح مکالمه با مصرف شبکه بسیار کمتر
-        // نسبت به high_quality (128kbps).
-        encoderConfig: 'music_standard',
+        // صدای گفت‌وگو با 48kHz تک‌کاناله و 48kbps؛ ارتقای ملایم نسبت به 32kbps قبلی
+        // بدون جهش پرهزینه‌ی 128kbps در پروفایل high_quality.
+        encoderConfig: { sampleRate: 48000, stereo: false, bitrate: 48 },
         AEC: true,
         ANS: true,
         AGC: true,

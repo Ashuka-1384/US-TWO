@@ -5,7 +5,7 @@ const RING_TIMEOUT_MS = 45_000;
 const MAX_CALL_MS = 6 * 60 * 60 * 1000;
 const IDLE_TIMEOUT_MS = 90_000;
 const APPLE_BURSTS = 3;
-const APPLE_GAP_MS = 5000;
+const APPLE_GAP_MS = 4500;
 const SEND_TIMEOUT_MS = 8000;
 const isApple = (s) => /push\.apple\.com/i.test(s.endpoint || '');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,11 +24,11 @@ async function sendCallPush(from, callId) {
       ts: Date.now(),
       seq,
       loop: !apple,
-      tag: apple ? `call-${callId}-${seq}` : 'ring',
+      tag: apple ? `call-${callId}-${seq}` : `call-${callId}`, 
     });
     try {
       await webpush.sendNotification(subscription, payload, {
-        TTL: 120,
+        TTL: 45,
         urgency: 'high',
         timeout: SEND_TIMEOUT_MS,
       });
@@ -51,6 +51,10 @@ async function sendCallPush(from, callId) {
     const rest = (async () => {
       for (let seq = 1; seq < APPLE_BURSTS; seq++) {
         await sleep(APPLE_GAP_MS);
+        // اگر کاربر پاسخ داده، رد کرده یا تماس منقضی شده است، اعلان اضافه نفرست.
+        const current = await store.getCall(callId).catch(() => null);
+        if (!current || current.status !== 'ringing' ||
+            Date.now() - new Date(current.created_at || Date.now()).getTime() >= RING_TIMEOUT_MS) break;
         await Promise.all(appleSubscriptions.map((s) => send(s, seq)));
       }
     })().catch(() => {});

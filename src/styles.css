@@ -196,3 +196,5 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   box-shadow: 0 8px 24px #0002;
 }
 .audio-resume:active { transform: scale(.97); }
+
+.push-ready { color: #d8ffe8; opacity: .9; }
