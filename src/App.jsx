@@ -383,8 +383,9 @@ function CallScreen({ user, call: initialCall, direction, onClose, onAccepted })
       }
 
       setRtcStatus('در حال ورود به کانال صوتی');
-      // این اپ فقط صوتی است؛ انتخاب VP8 (کدک ویدئو) ضرورتی ندارد.
-      const client = AgoraRTC.createClient({ mode: 'rtc' });
+      // در Agora Web SDK v4.24.10 فیلد codec در ClientConfig الزامی است، حتی اگر اپ فقط صوتی باشد.
+      // این کدک برای مسیر ویدئو است؛ صدای مکالمه همچنان با تنظیم encoderConfig جداگانه کدگذاری می‌شود.
+      const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       clientRef.current = client;
 
       // در شبکه‌های محدود، حالت 5 ترافیک را از Cloud Proxy روی TLS/443 عبور می‌دهد.
