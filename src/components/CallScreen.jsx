@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RtcSession, describeRtcError, isUnrecoverableRtcError, preloadAgora, AUDIO } from '../lib/rtc.js';
 import { dlog, getLog, environmentSummary } from '../lib/debuglog.js';
-import { ECHO_LEVELS } from '../lib/echo.js';
 import { callRequest, fetchCall } from '../lib/api.js';
 import { unlockAudio, resumeOwnAudio } from '../lib/audio.js';
 import { getItem, setItem } from '../lib/storage.js';
@@ -32,9 +31,8 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [phase, setPhase] = useState(direction === 'incoming' ? 'incoming' : 'calling');
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(() => {
-    const saved = Number(getItem('callVolume'));
-    // اکو متناسب با بلندی بلندگوست؛ پیش‌فرض کمی پایین‌تر از ۱۰۰٪ تا اکو کم شود (با لغزنده قابل تغییر است)
-    return saved >= 40 && saved <= 150 ? saved : 90;
+    const saved = Number(getItem('callVolume2')); // کلید جدید: مقدار ۹۰٪ ذخیره‌شده‌ی نسخه‌ی ۱۵ نادیده گرفته می‌شود
+    return saved >= 40 && saved <= 200 ? saved : 100;
   });
   const [error, setError] = useState('');
   const [micReady, setMicReady] = useState(false);
@@ -49,7 +47,6 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [stats, setStats] = useState({ rtt: null, send: null, recv: null, delay: null });
   const [capture, setCapture] = useState({});
   const [seconds, setSeconds] = useState(0);
-  const [echoMode, setEchoMode] = useState(() => { const v = Number(getItem('echoMode')); return v in ECHO_LEVELS ? v : 1; });
   const [lowData, setLowData] = useState(() => getItem('lowData') === '1');
   const [bitrate, setBitrate] = useState(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
@@ -182,13 +179,11 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
 
   const makeSession = useCallback((safe) => {
     sessionRef.current?.leave();
-    const echo = getItem('echoMode');
     const session = new RtcSession({
       callId: initialCall.id,
       channel: initialCall.channel,
       user,
       volume: volumeRef.current,
-      echoMode: echo !== null && Number(echo) in ECHO_LEVELS ? Number(echo) : 1,
       lowData: getItem('lowData') === '1',
       safe,
       // رویدادهای نشست‌های قدیمی (بعد از تلاش مجدد) نادیده گرفته می‌شوند
@@ -311,11 +306,10 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   /* ---- حجم صدا ---- */
   useEffect(() => {
     sessionRef.current?.setVolume(volume);
-    setItem('callVolume', String(volume));
+    setItem('callVolume2', String(volume));
   }, [volume]);
 
-  /* ---- کاهش اکو و حالت اینترنت ضعیف ---- */
-  useEffect(() => { sessionRef.current?.setEchoMode(echoMode); setItem('echoMode', String(echoMode)); }, [echoMode]);
+  /* ---- حالت اینترنت ضعیف (فقط دستی) ---- */
   useEffect(() => {
     sessionRef.current?.setLowData(lowData);
     setItem('lowData', lowData ? '1' : '0');
@@ -479,7 +473,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
               id="remote-volume"
               type="range"
               min="40"
-              max="150"
+              max="200"
               step="10"
               value={volume}
               onChange={(event) => setVolume(Number(event.target.value))}
@@ -487,12 +481,9 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
             />
           </div>
         )}
-        {inCall && volume > 110 && <p className="call-hint">صدای زیاد، اکو را بیشتر می‌کند</p>}
+        {inCall && volume > 120 && <p className="call-hint">صدای زیاد ممکن است اکو بسازد؛ با هندزفری مشکلی نیست</p>}
         {inCall && (
           <div className="chips">
-            <button className={`chip ${echoMode ? 'on' : ''}`} onClick={() => setEchoMode((m) => (m + 1) % 3)}>
-              کاهش اکو: {ECHO_LEVELS[echoMode].label}
-            </button>
             <button className={`chip ${lowData ? 'on' : ''}`} onClick={() => setLowData((v) => !v)}>
               اینترنت ضعیف: {lowData ? 'روشن' : 'خاموش'}
             </button>

@@ -32,6 +32,6 @@ export function environmentSummary() {
     `online=${navigator.onLine} standalone=${standalone} secure=${window.isSecureContext}`,
     `webrtc=${typeof RTCPeerConnection !== 'undefined'} mediaDevices=${!!navigator.mediaDevices?.getUserMedia}`,
     `notification=${'Notification' in window ? Notification.permission : 'n/a'} sw=${!!navigator.serviceWorker?.controller}`,
-    `agoraMode=${getItem('agoraMode') || 'auto'}`,
+    `agoraMode=${getItem('agoraModeDiag') || 'auto'}`,
   ].join('\n');
 }

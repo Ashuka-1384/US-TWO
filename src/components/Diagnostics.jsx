@@ -127,7 +127,7 @@ export default function Diagnostics() {
         }
 
         if (best !== null) {
-          setItem('agoraMode', String(best));
+          setItem('agoraModeDiag', String(best));
           if (best !== 0) problems.push(`مسیر مستقیم Agora کار نمی‌کند؛ مسیر Proxy ${best} برای تماس‌های بعدی ذخیره شد`);
         } else {
           problems.push('اتصال به Agora با هیچ مسیری برقرار نشد (اینترنت یا فیلتر یا کلید Agora)');

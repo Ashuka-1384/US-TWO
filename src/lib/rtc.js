@@ -1,7 +1,6 @@
 import { fetchAgoraToken } from './api.js';
-import { EchoGate, ECHO_LEVELS } from './echo.js';
 import { dlog } from './debuglog.js';
-import { getItem, setItem } from './storage.js';
+import { getItem, removeItem } from './storage.js';
 
 /* ------------------------------------------------------------------ */
 /*  بارگذاری تنبل SDK  (حدود ۱ مگابایت؛ فقط وقتی تماس لازم شد لود می‌شود) */
@@ -50,10 +49,18 @@ export function resumeAgoraAudio() {
 const num = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
 export const AUDIO = {
   sampleRate: 48000,
-  bitrate: num(import.meta.env.VITE_AUDIO_BITRATE, 40),     // kbps — تک‌کاناله؛ برای گفتار کاملاً کافی
-  lowBitrate: num(import.meta.env.VITE_AUDIO_LOW_BITRATE, 24), // وقتی اینترنت ضعیف است؛ بسته‌ی کوچک‌تر = تحمل بیشتر در برابر افت بسته
+  // همان پروفایل نسخه‌ی ۱۰ که صدایش تأیید شده بود: ۴۸kHz تک‌کاناله، ۴۸kbps (Opus پهن‌باند کامل برای گفتار)
+  bitrate: num(import.meta.env.VITE_AUDIO_BITRATE, 48),
+  // فقط وقتی کاربر خودش دکمه‌ی «اینترنت ضعیف» را بزند؛ هیچ‌وقت خودکار کیفیت پایین نمی‌آید
+  lowBitrate: num(import.meta.env.VITE_AUDIO_LOW_BITRATE, 32),
   proxyMode: Number(import.meta.env.VITE_AGORA_CLOUD_PROXY_MODE || 0),
 };
+
+// مسیر Proxy فقط وقتی «عیب‌یابی اتصال» ثابت کرده مسیر مستقیم کار نمی‌کند ذخیره می‌شود.
+// کلید قدیمی (agoraMode) در نسخه‌ی ۱۵ بعد از یک خطای لحظه‌ای هم ذخیره می‌شد و تماس‌ها را برای همیشه روی TCP می‌برد
+// (تأخیر و صدای بریده‌بریده)؛ پاکش می‌کنیم.
+export const PROXY_KEY = 'agoraModeDiag';
+try { removeItem('agoraMode'); } catch {}
 
 const JOIN_TIMEOUT_MS = 25_000; // فقط شبکه‌پناه: خود SDK معمولاً زودتر خطا می‌دهد؛ این مهلت جلوی گیر کردن ابدی را می‌گیرد
 const FATAL_JOIN_RE = /INVALID_PARAMS|UID_CONFLICT|INVALID_OPERATION/i;
@@ -85,15 +92,15 @@ export function describeRtcError(error) {
   return `اتصال ناموفق بود${code}: ${String(error?.message || error)}`;
 }
 
-/* میکروفون: AEC + کاهش نویز + AGC (کنترل خودکار بلندی) هر سه روشن.
- * AGC قبلاً خاموش بود و باعث می‌شد صدای گوینده کم و ناپایدار برسد. */
-async function createMic(A, kbps = AUDIO.bitrate, safe = false) {
+/* میکروفون: AEC + کاهش نویز + AGC، دقیقاً مثل نسخه‌ی ۱۰.
+ * پروفایل کیفیت (۴۸kHz/۴۸kbps) در همه‌ی تلاش‌ها حفظ می‌شود؛ پیش‌فرض خود Agora (۱۶kHz / ۲۴kbps)
+ * فقط آخرین چاره است، چون صدا را تلفنی و کم‌کیفیت می‌کند. */
+async function createMic(A, kbps = AUDIO.bitrate) {
   const flags = { AEC: true, ANS: true, AGC: true };
-  // «حالت امن»: ساده‌ترین تنظیم ممکن؛ فقط پیش‌فرض‌های خود Agora
-  const attempts = safe ? [() => A.createMicrophoneAudioTrack()] : [
+  const attempts = [
     () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: kbps } }),
-    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: 'music_standard' }),
-    () => A.createMicrophoneAudioTrack(), // پیش‌فرض‌های خود Agora؛ سازگارترین حالت
+    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: 'music_standard' }),   // ۴۸kHz mono ۴۰kbps
+    () => A.createMicrophoneAudioTrack(flags),
   ];
   let last;
   for (const attempt of attempts) {
@@ -121,23 +128,16 @@ async function createMic(A, kbps = AUDIO.bitrate, safe = false) {
  * رویدادها از طریق onEvent(type, payload) می‌رسند.
  */
 export class RtcSession {
-  constructor({ callId, channel, user, volume = 100, echoMode = 1, lowData = false, safe = false, onEvent }) {
+  constructor({ callId, channel, user, volume = 100, lowData = false, safe = false, onEvent }) {
     this.callId = callId;
     this.channel = channel;
     this.user = user;
     this.volume = volume;
     this.onEvent = onEvent;
-    this.echoMode = echoMode;       // 0 خاموش | 1 ملایم | 2 قوی
-    this.lowData = lowData;         // حالت دستی اینترنت ضعیف
-    this.gate = new EchoGate();
-    this.gateTimer = null;
-    this.gateFails = 0;
-    this.micGain = 100;
+    this.lowData = lowData;         // حالت دستی اینترنت ضعیف (فقط با دکمه‌ی کاربر)
     this.bitrateKbps = lowData ? AUDIO.lowBitrate : AUDIO.bitrate;
-    this.safe = safe;               // حالت امن: بدون گیت اکو و بدون نرخ تطبیقی؛ فقط ساده‌ترین مسیر
-    this.adaptiveOk = !safe;
-    this.badTicks = 0;
-    this.goodTicks = 0;
+    this.safe = safe;               // تلاش‌های بعدی: مسیر اتصال محافظه‌کارانه‌تر؛ کیفیت صدا تغییر نمی‌کند
+    this.setEncoderOk = true;
     this.A = null;
     this.client = null;
     this.mic = null;
@@ -154,12 +154,6 @@ export class RtcSession {
     this.subscribing = new Set();
     this.globalOff = [];
     this.micEnded = () => this.recoverMic();
-    this.deviceChanged = (info) => {
-      // هدفون/بلوتوث وصل شد: میکروفون را روی دستگاه جدید ببر (بدون قطع تماس)
-      if (info?.state === 'ACTIVE' && info.device?.deviceId && this.mic) {
-        this.mic.setDevice?.(info.device.deviceId).catch(() => {});
-      }
-    };
   }
 
   emit(type, payload) {
@@ -179,7 +173,7 @@ export class RtcSession {
     // همه‌ی کارهای مستقل با هم شروع می‌شوند؛ قبلاً پشت‌سرهم بودند و اتصال را چند ثانیه کند می‌کردند.
     const agoraP = loadAgora();
     const tokenP = fetchAgoraToken(this.callId, this.user);
-    const micP = agoraP.then((A) => createMic(A, this.lowData ? AUDIO.lowBitrate : AUDIO.bitrate, this.safe));
+    const micP = agoraP.then((A) => createMic(A, this.lowData ? AUDIO.lowBitrate : AUDIO.bitrate));
     const [a, t, m] = await Promise.allSettled([agoraP, tokenP, micP]);
     if (m.status === 'fulfilled' && (a.status !== 'fulfilled' || t.status !== 'fulfilled' || this.closed)) {
       try { m.value.close(); } catch {}
@@ -196,15 +190,12 @@ export class RtcSession {
     this.emit('mic-ready');
 
     this.bindGlobals();
-    try { this.A.onMicrophoneChanged = this.deviceChanged; } catch {}
     const connected = await this.connect(token);
     if (!connected || this.closed) { await this.leave(); return; }
     const client = this.client;
     try { client.enableAudioVolumeIndicator(); } catch {}
     this.markJoined();
     this.emit('joined');
-    if (!this.safe) this.startGate();
-    if (this.lowData && !this.safe) this.applyBitrate(AUDIO.lowBitrate);
 
     // اگر طرف مقابل قبل از ما منتشر کرده باشد، همین حالا بگیرش.
     for (const remoteUser of client.remoteUsers || []) {
@@ -220,13 +211,14 @@ export class RtcSession {
    */
   async connect(token) {
     const forced = [3, 5].includes(AUDIO.proxyMode) ? AUDIO.proxyMode : 0;
-    const saved = Number(getItem('agoraMode'));
-    const remembered = saved === 3 || saved === 5 ? saved : 0;
-    // مسیرها به ترتیب: (۰ = مستقیم، ۳/۵ = Cloud Proxy). مسیری که قبلاً جواب داده اولویت دارد.
+    const saved = Number(getItem(PROXY_KEY));
+    const remembered = saved === 3 || saved === 5 ? saved : 0; // فقط نتیجه‌ی «عیب‌یابی اتصال»
+    // مسیرها: ۰ = مستقیم (UDP؛ بهترین کیفیت و کمترین تأخیر)، ۳/۵ = Cloud Proxy.
+    // مستقیم همیشه اول است؛ Proxy فقط پشتیبان است (TCP روی اینترنت ناپایدار صدا را بریده‌بریده می‌کند).
     let plan;
-    if (this.safe) plan = [0, forced || 5, 0];
-    else if (forced) plan = [forced, 0, forced];
-    else plan = remembered ? [remembered, 0, 5] : [0, 0, 5];
+    if (forced) plan = [forced, 0, forced];
+    else if (remembered) plan = [remembered, 0, remembered];
+    else plan = [0, 0, 5];
 
     let lastError;
     for (let i = 0; i < plan.length; i += 1) {
@@ -244,7 +236,6 @@ export class RtcSession {
       try {
         await withTimeout(joining, JOIN_TIMEOUT_MS);
         dlog('rtc', `joined in ${Date.now() - t0}ms mode=${mode || 'direct'}`);
-        if (mode !== remembered) setItem('agoraMode', String(mode)); // مسیرِ موفق را به خاطر بسپار
         return true;
       } catch (error) {
         lastError = error;
@@ -277,7 +268,6 @@ export class RtcSession {
         downlink: Number(s?.downlinkNetworkQuality) || 0,
       };
       this.emit('network', quality);
-      this.onNetwork(quality);
     });
     client.on('peerconnection-state-change', (state) => this.emit('peer', state));
     client.on('exception', (event) => this.emit('exception', event));
@@ -303,85 +293,29 @@ export class RtcSession {
     );
   }
 
-  /* ---------------- سازگاری با اینترنت ناپایدار: نرخ ارسال تطبیقی ---------------- */
-  /** کیفیت ارسال حدود هر ۲ ثانیه می‌رسد (۱ عالی … ۶ قطع). */
-  onNetwork({ uplink }) {
-    if (this.lowData || !this.adaptiveOk) return;
-    if (uplink >= 4) { this.badTicks += 1; this.goodTicks = 0; }
-    else if (uplink > 0 && uplink <= 2) { this.goodTicks += 1; this.badTicks = 0; }
-    if (this.bitrateKbps !== AUDIO.lowBitrate && this.badTicks >= 3) this.applyBitrate(AUDIO.lowBitrate);      // ~۶ ثانیه ضعیف
-    else if (this.bitrateKbps === AUDIO.lowBitrate && this.goodTicks >= 8) this.applyBitrate(AUDIO.bitrate);   // ~۱۶ ثانیه خوب
-  }
-
+  /* ---------------- نرخ ارسال: فقط دستی ----------------
+   * نسخه‌ی ۱۵ نرخ را خودکار تا ۲۴kbps پایین می‌آورد و میکروفون را با «گیت اکو» ساکت می‌کرد؛ نتیجه: صدای ناقص و بریده.
+   * اکنون کیفیت ثابت است و AEC/ANS/AGC خود مرورگر کار حذف اکو را انجام می‌دهد (مثل نسخه‌ی ۱۰). */
   async applyBitrate(kbps) {
-    if (this.closed || !this.mic) return;
+    if (this.closed || !this.mic || !this.setEncoderOk) return;
     if (typeof this.mic.setEncoderConfiguration !== 'function') {
-      this.adaptiveOk = false; // این نسخه‌ی SDK تغییر نرخ حین تماس را پشتیبانی نمی‌کند
-      this.emit('bitrate', { kbps: this.bitrateKbps, adaptive: false });
+      this.setEncoderOk = false;
+      this.emit('bitrate', { kbps: this.bitrateKbps });
       return;
     }
     try {
       await this.mic.setEncoderConfiguration({ sampleRate: AUDIO.sampleRate, stereo: false, bitrate: kbps });
       this.bitrateKbps = kbps;
-      this.badTicks = 0;
-      this.goodTicks = 0;
-      this.emit('bitrate', { kbps, adaptive: true });
+      this.emit('bitrate', { kbps });
     } catch {
-      this.adaptiveOk = false;
-      this.emit('bitrate', { kbps: this.bitrateKbps, adaptive: false });
+      this.setEncoderOk = false;
+      this.emit('bitrate', { kbps: this.bitrateKbps });
     }
   }
 
   setLowData(on) {
     this.lowData = on;
-    this.badTicks = 0;
-    this.goodTicks = 0;
     this.applyBitrate(on ? AUDIO.lowBitrate : AUDIO.bitrate);
-  }
-
-  /* ---------------- کاهش اکوی باقی‌مانده ---------------- */
-  setEchoMode(mode) {
-    this.echoMode = mode;
-    this.gate = new EchoGate();
-    if (mode === 0) this.setMicGain(100);
-  }
-
-  setMicGain(gain) {
-    if (gain === this.micGain || !this.mic) return;
-    try { this.mic.setVolume?.(gain); this.micGain = gain; } catch {}
-  }
-
-  startGate() {
-    if (this.gateTimer || this.closed) return;
-    this.gateTimer = setInterval(() => this.tickGate(), 60);
-  }
-
-  stopGate() {
-    clearInterval(this.gateTimer);
-    this.gateTimer = null;
-  }
-
-  tickGate() {
-    try {
-      const duck = ECHO_LEVELS[this.echoMode]?.duck ?? 100;
-      const remoteTrack = this.remoteTracks.values().next().value;
-      if (!this.mic || this.closed || duck >= 100 || this.muted || !remoteTrack) { this.setMicGain(100); return; }
-      const remote = remoteTrack.getVolumeLevel?.();
-      const local = this.mic.getVolumeLevel?.();
-      if (!Number.isFinite(remote) || !Number.isFinite(local)) {
-        // سطح صدا از SDK در دسترس نیست؛ بی‌خطر خاموش می‌شویم
-        this.gateFails += 1;
-        if (this.gateFails > 30) { this.stopGate(); this.setMicGain(100); }
-        return;
-      }
-      const target = this.gate.update(remote, local, performance.now(), duck);
-      // باز شدن میکروفون فوری (برای اینکه ابتدای حرف خودت بریده نشود)؛ پایین آمدنش نرم
-      const next = target > this.micGain ? target : Math.max(target, this.micGain - 35);
-      this.setMicGain(next);
-    } catch {
-      this.stopGate();
-      try { this.setMicGain(100); } catch {}
-    }
   }
 
   async subscribeAudio(remoteUser) {
@@ -442,7 +376,7 @@ export class RtcSession {
     this.recovering = true;
     this.recoverTries += 1;
     try {
-      const next = await createMic(this.A, this.bitrateKbps, this.safe);
+      const next = await createMic(this.A, this.bitrateKbps);
       next.on?.('track-ended', this.micEnded);
       if (this.muted) await next.setMuted(true).catch(() => {});
       const old = this.mic;
@@ -452,8 +386,6 @@ export class RtcSession {
         try { old.close(); } catch {}
       }
       this.mic = next;
-      this.micGain = 100;
-      if (this.bitrateKbps !== AUDIO.bitrate) this.applyBitrate(this.bitrateKbps);
       if (this.published && this.client) await this.client.publish([next]);
       this.emit('status', 'میکروفون دوباره وصل شد');
     } catch (error) {
@@ -490,9 +422,7 @@ export class RtcSession {
     if (this.closed && !this.client && !this.mic) return;
     this.closed = true;
     this.markJoined();
-    this.stopGate();
     for (const off of this.globalOff.splice(0)) { try { off(); } catch {} }
-    try { if (this.A && this.A.onMicrophoneChanged === this.deviceChanged) this.A.onMicrophoneChanged = undefined; } catch {}
     const mic = this.mic;
     const client = this.client;
     this.mic = null;
