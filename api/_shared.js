@@ -15,15 +15,30 @@ export function readBody(req) {
 }
 
 /* ---------- Web Push ---------- */
+const SUBJECT_OK = /^(mailto:[^@\s]+@[^@\s]+\.[^@\s]+|https:\/\/[^\s]+)$/i;
+const SUBJECT_FAKE = /example\.(com|org|net)|localhost/i;
+
+/** Subject معتبر برای VAPID. اگر تنظیم‌شده نامعتبر بود هرگز خطا نمی‌دهیم؛ به آدرس https خود سایت برمی‌گردیم
+ *  (اپل Subject جعلی مثل example.com را رد می‌کند، ولی آدرس https واقعی را می‌پذیرد). */
+export function resolveVapidSubject() {
+  let subject = env('VAPID_SUBJECT');
+  if (subject.includes('@') && !/^(mailto:|https:)/i.test(subject)) subject = 'mailto:' + subject;
+  if (SUBJECT_OK.test(subject) && !SUBJECT_FAKE.test(subject)) return { subject, warning: null };
+  const host = env('VERCEL_PROJECT_PRODUCTION_URL') || env('VERCEL_URL');
+  const fallback = host ? `https://${host}` : 'mailto:admin@example.com';
+  return {
+    subject: fallback,
+    warning: 'VAPID_SUBJECT نامعتبر/خالی است و موقتاً از ' + fallback + ' استفاده شد؛ برای آیفون یک ایمیل واقعی (mailto:you@gmail.com) در Vercel بگذار',
+  };
+}
+
 let ready = false;
 export function getPush() {
   if (!ready) {
     const pub = env('VAPID_PUBLIC_KEY');
     const priv = env('VAPID_PRIVATE_KEY');
     if (!pub || !priv) throw new Error('VAPID_PUBLIC_KEY یا VAPID_PRIVATE_KEY تنظیم نشده');
-    let subject = env('VAPID_SUBJECT');
-    if (subject.includes('@') && !/^(mailto:|https:)/i.test(subject)) subject = 'mailto:' + subject;
-    if (!/^(mailto:[^@\s]+@[^@\s]+\.[^@\s]+|https:\/\/.+)/i.test(subject)) subject = 'mailto:admin@example.com';
+    const subject = resolveVapidSubject().subject;
     webpush.setVapidDetails(subject, pub, priv);
     ready = true;
   }
@@ -55,8 +70,8 @@ async function sb(path, opts = {}) {
     const headers = { apikey: key, 'Content-Type': 'application/json', ...opts.headers };
     if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`; // کلید جدید JWT نیست و Authorization نمی‌خواد
     let r;
-    try { r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers }); }
-    catch (e) { throw new Error('اتصال به سوپابیس برقرار نشد: ' + e.message); }
+    try { r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers, signal: AbortSignal.timeout(8000) }); }
+    catch (e) { throw new Error('اتصال به سوپابیس برقرار نشد: ' + (e.name === 'TimeoutError' ? 'مهلت پاسخ تمام شد' : e.message)); }
     if (r.ok) return r;
     last = { status: r.status, text: await r.text() };
     if (r.status !== 401) break; // فقط وقتی کلید نامعتبره سراغ کلید بعدی می‌ریم
@@ -77,8 +92,16 @@ const supabaseStore = {
     const r = await sb(`subs?user_name=eq.${encodeURIComponent(user)}&select=subscription`);
     return (await r.json()).map((x) => x.subscription);
   },
+  async has(user, endpoint) {
+    const r = await sb(`subs?endpoint=eq.${encodeURIComponent(endpoint)}&user_name=eq.${encodeURIComponent(user)}&select=endpoint&limit=1`);
+    return (await r.json()).length > 0;
+  },
   async remove(_user, endpoint) {
     await sb(`subs?endpoint=eq.${encodeURIComponent(endpoint)}`, { method: 'DELETE' });
+  },
+  async purgeOldCalls() {
+    const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+    await sb(`calls?created_at=lt.${encodeURIComponent(cutoff)}`, { method: 'DELETE' });
   },
   async saveCall(call) {
     const r = await sb('calls', {
@@ -94,8 +117,10 @@ const supabaseStore = {
     const rows = await r.json();
     return rows[0] || null;
   },
-  async updateCall(id, patch) {
-    const r = await sb(`calls?id=eq.${encodeURIComponent(id)}`, {
+  // onlyIfStatus: تغییر فقط وقتی اعمال می‌شود که تماس هنوز در یکی از این وضعیت‌ها باشد (جلوگیری از رقابت accept/expire/end)
+  async updateCall(id, patch, onlyIfStatus) {
+    const guard = onlyIfStatus?.length ? `&status=in.(${onlyIfStatus.join(',')})` : '';
+    const r = await sb(`calls?id=eq.${encodeURIComponent(id)}${guard}`, {
       method: 'PATCH',
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() }),
@@ -129,7 +154,9 @@ const redisStore = {
     const all = (await (await getRedis()).hgetall(`subs:${user}`)) || {};
     return Object.values(all).map((v) => (typeof v === 'string' ? JSON.parse(v) : v));
   },
+  async has(user, endpoint) { return !!(await (await getRedis()).hexists(`subs:${user}`, endpoint)); },
   async remove(user, endpoint) { await (await getRedis()).hdel(`subs:${user}`, endpoint); },
+  async purgeOldCalls() {},
   async saveCall(call) {
     const r = await getRedis();
     await r.set(`call:${call.id}`, call, { ex: 7 * 60 * 60 });
@@ -142,10 +169,11 @@ const redisStore = {
     if (!value) return null;
     return typeof value === 'string' ? JSON.parse(value) : value;
   },
-  async updateCall(id, patch) {
+  async updateCall(id, patch, onlyIfStatus) {
     const r = await getRedis();
     const current = await this.getCall(id);
     if (!current) return null;
+    if (onlyIfStatus?.length && !onlyIfStatus.includes(current.status)) return null;
     const next = { ...current, ...patch, updated_at: new Date().toISOString() };
     await r.set(`call:${id}`, next, { ex: 7 * 60 * 60 });
     if (['rejected', 'ended', 'missed'].includes(next.status)) {
