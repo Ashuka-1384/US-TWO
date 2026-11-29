@@ -15,7 +15,7 @@ const SHELL_URLS = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons
 const VIBRATE = [450, 180, 450, 180, 450];
 const RING_EVERY_MS = 2800;
 const RING_TIMES = 8; // ≈ ۲۲ ثانیه؛ زیر سقف ۳۰ ثانیه‌ی اجرای یک رویداد در Chrome
-const CALL_TIMEOUT_MS = 45_000;
+const CALL_TIMEOUT_MS = 60_000;
 const stoppedCalls = new Set();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

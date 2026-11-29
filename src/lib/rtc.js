@@ -1,4 +1,5 @@
 import { fetchAgoraToken } from './api.js';
+import { EchoGate, ECHO_LEVELS } from './echo.js';
 
 /* ------------------------------------------------------------------ */
 /*  بارگذاری تنبل SDK  (حدود ۱ مگابایت؛ فقط وقتی تماس لازم شد لود می‌شود) */
@@ -38,9 +39,18 @@ export function resumeAgoraAudio() {
 const num = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
 export const AUDIO = {
   sampleRate: 48000,
-  bitrate: num(import.meta.env.VITE_AUDIO_BITRATE, 48), // kbps — تک‌کاناله؛ برای گفتار کاملاً کافی و روی شبکه‌ی ضعیف مقاوم
+  bitrate: num(import.meta.env.VITE_AUDIO_BITRATE, 40),     // kbps — تک‌کاناله؛ برای گفتار کاملاً کافی
+  lowBitrate: num(import.meta.env.VITE_AUDIO_LOW_BITRATE, 24), // وقتی اینترنت ضعیف است؛ بسته‌ی کوچک‌تر = تحمل بیشتر در برابر افت بسته
   proxyMode: Number(import.meta.env.VITE_AGORA_CLOUD_PROXY_MODE || 0),
 };
+
+const JOIN_TIMEOUT_MS = 15_000;
+const FATAL_JOIN_RE = /INVALID_PARAMS|UID_CONFLICT|INVALID_OPERATION/i;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const withTimeout = (promise, ms) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error('NETWORK_TIMEOUT: join timed out')), ms)),
+]);
 
 const PERMISSION_RE = /PERMISSION_DENIED|NotAllowed|Permission denied|PermissionDenied|denied/i;
 const NO_DEVICE_RE = /DEVICE_NOT_FOUND|NotFound|DevicesNotFound/i;
@@ -56,10 +66,10 @@ export function describeRtcError(error) {
 
 /* میکروفون: AEC + کاهش نویز + AGC (کنترل خودکار بلندی) هر سه روشن.
  * AGC قبلاً خاموش بود و باعث می‌شد صدای گوینده کم و ناپایدار برسد. */
-async function createMic(A) {
+async function createMic(A, kbps = AUDIO.bitrate) {
   const flags = { AEC: true, ANS: true, AGC: true };
   const attempts = [
-    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: AUDIO.bitrate } }),
+    () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: kbps } }),
     () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: 'music_standard' }),
     () => A.createMicrophoneAudioTrack(), // پیش‌فرض‌های خود Agora؛ سازگارترین حالت
   ];
@@ -89,12 +99,22 @@ async function createMic(A) {
  * رویدادها از طریق onEvent(type, payload) می‌رسند.
  */
 export class RtcSession {
-  constructor({ callId, channel, user, volume = 100, onEvent }) {
+  constructor({ callId, channel, user, volume = 100, echoMode = 1, lowData = false, onEvent }) {
     this.callId = callId;
     this.channel = channel;
     this.user = user;
     this.volume = volume;
     this.onEvent = onEvent;
+    this.echoMode = echoMode;       // 0 خاموش | 1 ملایم | 2 قوی
+    this.lowData = lowData;         // حالت دستی اینترنت ضعیف
+    this.gate = new EchoGate();
+    this.gateTimer = null;
+    this.gateFails = 0;
+    this.micGain = 100;
+    this.bitrateKbps = lowData ? AUDIO.lowBitrate : AUDIO.bitrate;
+    this.adaptiveOk = true;
+    this.badTicks = 0;
+    this.goodTicks = 0;
     this.A = null;
     this.client = null;
     this.mic = null;
@@ -131,7 +151,7 @@ export class RtcSession {
     // همه‌ی کارهای مستقل با هم شروع می‌شوند؛ قبلاً پشت‌سرهم بودند و اتصال را چند ثانیه کند می‌کردند.
     const agoraP = loadAgora();
     const tokenP = fetchAgoraToken(this.callId, this.user);
-    const micP = agoraP.then((A) => createMic(A));
+    const micP = agoraP.then((A) => createMic(A, this.lowData ? AUDIO.lowBitrate : AUDIO.bitrate));
     const [a, t, m] = await Promise.allSettled([agoraP, tokenP, micP]);
     if (m.status === 'fulfilled' && (a.status !== 'fulfilled' || t.status !== 'fulfilled' || this.closed)) {
       try { m.value.close(); } catch {}
@@ -147,21 +167,16 @@ export class RtcSession {
     if (this.muted) await this.mic.setMuted(true).catch(() => {});
     this.emit('mic-ready');
 
-    const A = this.A;
-    const client = A.createClient({ mode: 'rtc', codec: 'vp8' }); // codec برای ClientConfig الزامی است؛ ویدئویی منتشر نمی‌شود
-    this.client = client;
-    if ([3, 5].includes(AUDIO.proxyMode)) {
-      try { client.startProxyServer(AUDIO.proxyMode); } catch {}
-    }
-    this.bind(client, token);
-    try { A.onMicrophoneChanged = this.deviceChanged; } catch {}
-
-    this.emit('status', 'در حال ورود به کانال صوتی');
-    await client.join(token.appId, this.channel, token.token, token.uid);
-    if (this.closed) { await this.leave(); return; }
+    this.bindGlobals();
+    try { this.A.onMicrophoneChanged = this.deviceChanged; } catch {}
+    const connected = await this.connect(token);
+    if (!connected || this.closed) { await this.leave(); return; }
+    const client = this.client;
     try { client.enableAudioVolumeIndicator(); } catch {}
     this.markJoined();
     this.emit('joined');
+    this.startGate();
+    if (this.lowData) this.applyBitrate(AUDIO.lowBitrate);
 
     // اگر طرف مقابل قبل از ما منتشر کرده باشد، همین حالا بگیرش.
     for (const remoteUser of client.remoteUsers || []) {
@@ -170,7 +185,39 @@ export class RtcSession {
     }
   }
 
-  bind(client, token) {
+  /**
+   * ورود به کانال با تحمل اینترنت ناپایدار: تا ۳ تلاش، هر تلاش با کلاینت تازه و مهلت ۱۵ ثانیه.
+   * تلاش آخر (اگر Proxy به‌صورت دستی تنظیم نشده) از مسیر Cloud Proxy روی TLS/443 می‌رود؛ این مسیر از
+   * بیشتر محدودیت‌های شبکه عبور می‌کند.
+   */
+  async connect(token) {
+    const forced = [3, 5].includes(AUDIO.proxyMode) ? AUDIO.proxyMode : 0;
+    const plan = [forced, forced, forced || 5];
+    let lastError;
+    for (let i = 0; i < plan.length; i += 1) {
+      if (this.closed) return false;
+      const client = this.A.createClient({ mode: 'rtc', codec: 'vp8' }); // codec برای ClientConfig الزامی است؛ ویدئویی منتشر نمی‌شود
+      if (plan[i]) { try { client.startProxyServer(plan[i]); } catch {} }
+      this.client = client;
+      this.bindClient(client, token);
+      this.emit('status', i === 0 ? 'در حال ورود به کانال صوتی' : `اینترنت ناپایدار است؛ تلاش دوباره (${i + 1} از ${plan.length})`);
+      try {
+        await withTimeout(client.join(token.appId, this.channel, token.token, token.uid), JOIN_TIMEOUT_MS);
+        return true;
+      } catch (error) {
+        lastError = error;
+        try { client.removeAllListeners?.(); } catch {}
+        try { await client.leave(); } catch {}
+        if (this.client === client) this.client = null;
+        if (this.closed) return false;
+        if (FATAL_JOIN_RE.test(String(error?.code || '') + ' ' + String(error?.message || error))) throw error;
+        if (i < plan.length - 1) await sleep(1200 * (i + 1));
+      }
+    }
+    throw lastError;
+  }
+
+  bindClient(client, token) {
     client.on('user-joined', (u) => this.emit('remote-joined', u.uid));
     client.on('user-left', (u, reason) => {
       this.remoteTracks.delete(u.uid);
@@ -181,10 +228,14 @@ export class RtcSession {
       if (mediaType === 'audio') { this.remoteTracks.delete(u.uid); this.emit('remote-audio', false); }
     });
     client.on('connection-state-change', (state, prev, reason) => this.emit('connection', { state, prev, reason }));
-    client.on('network-quality', (s) => this.emit('network', {
-      uplink: Number(s?.uplinkNetworkQuality) || 0,
-      downlink: Number(s?.downlinkNetworkQuality) || 0,
-    }));
+    client.on('network-quality', (s) => {
+      const quality = {
+        uplink: Number(s?.uplinkNetworkQuality) || 0,
+        downlink: Number(s?.downlinkNetworkQuality) || 0,
+      };
+      this.emit('network', quality);
+      this.onNetwork(quality);
+    });
     client.on('peerconnection-state-change', (state) => this.emit('peer', state));
     client.on('exception', (event) => this.emit('exception', event));
     client.on('is-using-cloud-proxy', (enabled) => this.emit('proxy', !!enabled));
@@ -192,6 +243,9 @@ export class RtcSession {
       const remote = volumes.find((v) => String(v.uid) !== String(token.uid));
       this.emit('levels', { remote: remote?.level || 0 });
     });
+  }
+
+  bindGlobals() {
     // این دو رویداد روی شیء سراسری SDK هستند؛ هنگام پایان نشست باید برداشته شوند تا تماس‌های بعدی چندبار پردازش نشوند.
     const autoplayFailed = () => this.emit('autoplay-blocked');
     const audioState = (state) => {
@@ -204,6 +258,87 @@ export class RtcSession {
       () => this.A?.off?.('autoplay-failed', autoplayFailed),
       () => this.A?.off?.('audio-context-state-changed', audioState),
     );
+  }
+
+  /* ---------------- سازگاری با اینترنت ناپایدار: نرخ ارسال تطبیقی ---------------- */
+  /** کیفیت ارسال حدود هر ۲ ثانیه می‌رسد (۱ عالی … ۶ قطع). */
+  onNetwork({ uplink }) {
+    if (this.lowData || !this.adaptiveOk) return;
+    if (uplink >= 4) { this.badTicks += 1; this.goodTicks = 0; }
+    else if (uplink > 0 && uplink <= 2) { this.goodTicks += 1; this.badTicks = 0; }
+    if (this.bitrateKbps !== AUDIO.lowBitrate && this.badTicks >= 3) this.applyBitrate(AUDIO.lowBitrate);      // ~۶ ثانیه ضعیف
+    else if (this.bitrateKbps === AUDIO.lowBitrate && this.goodTicks >= 8) this.applyBitrate(AUDIO.bitrate);   // ~۱۶ ثانیه خوب
+  }
+
+  async applyBitrate(kbps) {
+    if (this.closed || !this.mic) return;
+    if (typeof this.mic.setEncoderConfiguration !== 'function') {
+      this.adaptiveOk = false; // این نسخه‌ی SDK تغییر نرخ حین تماس را پشتیبانی نمی‌کند
+      this.emit('bitrate', { kbps: this.bitrateKbps, adaptive: false });
+      return;
+    }
+    try {
+      await this.mic.setEncoderConfiguration({ sampleRate: AUDIO.sampleRate, stereo: false, bitrate: kbps });
+      this.bitrateKbps = kbps;
+      this.badTicks = 0;
+      this.goodTicks = 0;
+      this.emit('bitrate', { kbps, adaptive: true });
+    } catch {
+      this.adaptiveOk = false;
+      this.emit('bitrate', { kbps: this.bitrateKbps, adaptive: false });
+    }
+  }
+
+  setLowData(on) {
+    this.lowData = on;
+    this.badTicks = 0;
+    this.goodTicks = 0;
+    this.applyBitrate(on ? AUDIO.lowBitrate : AUDIO.bitrate);
+  }
+
+  /* ---------------- کاهش اکوی باقی‌مانده ---------------- */
+  setEchoMode(mode) {
+    this.echoMode = mode;
+    this.gate = new EchoGate();
+    if (mode === 0) this.setMicGain(100);
+  }
+
+  setMicGain(gain) {
+    if (gain === this.micGain || !this.mic) return;
+    try { this.mic.setVolume?.(gain); this.micGain = gain; } catch {}
+  }
+
+  startGate() {
+    if (this.gateTimer || this.closed) return;
+    this.gateTimer = setInterval(() => this.tickGate(), 60);
+  }
+
+  stopGate() {
+    clearInterval(this.gateTimer);
+    this.gateTimer = null;
+  }
+
+  tickGate() {
+    try {
+      const duck = ECHO_LEVELS[this.echoMode]?.duck ?? 100;
+      const remoteTrack = this.remoteTracks.values().next().value;
+      if (!this.mic || this.closed || duck >= 100 || this.muted || !remoteTrack) { this.setMicGain(100); return; }
+      const remote = remoteTrack.getVolumeLevel?.();
+      const local = this.mic.getVolumeLevel?.();
+      if (!Number.isFinite(remote) || !Number.isFinite(local)) {
+        // سطح صدا از SDK در دسترس نیست؛ بی‌خطر خاموش می‌شویم
+        this.gateFails += 1;
+        if (this.gateFails > 30) { this.stopGate(); this.setMicGain(100); }
+        return;
+      }
+      const target = this.gate.update(remote, local, performance.now(), duck);
+      // باز شدن میکروفون فوری (برای اینکه ابتدای حرف خودت بریده نشود)؛ پایین آمدنش نرم
+      const next = target > this.micGain ? target : Math.max(target, this.micGain - 35);
+      this.setMicGain(next);
+    } catch {
+      this.stopGate();
+      try { this.setMicGain(100); } catch {}
+    }
   }
 
   async subscribeAudio(remoteUser) {
@@ -264,7 +399,7 @@ export class RtcSession {
     this.recovering = true;
     this.recoverTries += 1;
     try {
-      const next = await createMic(this.A);
+      const next = await createMic(this.A, this.bitrateKbps);
       next.on?.('track-ended', this.micEnded);
       if (this.muted) await next.setMuted(true).catch(() => {});
       const old = this.mic;
@@ -274,6 +409,8 @@ export class RtcSession {
         try { old.close(); } catch {}
       }
       this.mic = next;
+      this.micGain = 100;
+      if (this.bitrateKbps !== AUDIO.bitrate) this.applyBitrate(this.bitrateKbps);
       if (this.published && this.client) await this.client.publish([next]);
       this.emit('status', 'میکروفون دوباره وصل شد');
     } catch (error) {
@@ -310,6 +447,7 @@ export class RtcSession {
     if (this.closed && !this.client && !this.mic) return;
     this.closed = true;
     this.markJoined();
+    this.stopGate();
     for (const off of this.globalOff.splice(0)) { try { off(); } catch {} }
     try { if (this.A && this.A.onMicrophoneChanged === this.deviceChanged) this.A.onMicrophoneChanged = undefined; } catch {}
     const mic = this.mic;

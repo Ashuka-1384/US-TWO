@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RtcSession, describeRtcError, preloadAgora } from '../lib/rtc.js';
+import { RtcSession, describeRtcError, preloadAgora, AUDIO } from '../lib/rtc.js';
+import { ECHO_LEVELS } from '../lib/echo.js';
 import { callRequest, fetchCall } from '../lib/api.js';
 import { unlockAudio, resumeOwnAudio } from '../lib/audio.js';
 import { getItem, setItem } from '../lib/storage.js';
 
 const TERMINAL = ['rejected', 'ended', 'missed'];
-const PEER_LEFT_GRACE_MS = 10_000;   // اگر طرف مقابل کانال را ترک کرد و برنگشت، تماس را ببند
-const RECONNECT_LIMIT_MS = 30_000;   // اگر اتصال بیش از این بازیابی نشد، تماس را ببند
+const PEER_LEFT_GRACE_MS = 30_000;   // اینترنت مخاطب ممکن است لحظه‌ای قطع شود؛ تا ۳۰ ثانیه منتظر برگشتنش می‌مانیم
+const RECONNECT_LIMIT_MS = 90_000;   // با اینترنت ناپایدار، تا ۹۰ ثانیه برای اتصال مجدد صبر می‌کنیم
 
 const displayName = (id) => (id === 'benita' ? 'بنیتا' : 'متین');
 const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -29,7 +30,8 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(() => {
     const saved = Number(getItem('callVolume'));
-    return saved >= 40 && saved <= 200 ? saved : 100; // ۱۰۰٪ = صدای اصلی (قبلاً ۷۵٪ بود و صدا را ضعیف می‌کرد)
+    // اکو متناسب با بلندی بلندگوست؛ پیش‌فرض کمی پایین‌تر از ۱۰۰٪ تا اکو کم شود (با لغزنده قابل تغییر است)
+    return saved >= 40 && saved <= 150 ? saved : 90;
   });
   const [error, setError] = useState('');
   const [micReady, setMicReady] = useState(false);
@@ -44,6 +46,10 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [stats, setStats] = useState({ rtt: null, send: null, recv: null, delay: null });
   const [capture, setCapture] = useState({});
   const [seconds, setSeconds] = useState(0);
+  const [echoMode, setEchoMode] = useState(() => { const v = Number(getItem('echoMode')); return v in ECHO_LEVELS ? v : 1; });
+  const [lowData, setLowData] = useState(() => getItem('lowData') === '1');
+  const [bitrate, setBitrate] = useState(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
 
   const sessionRef = useRef(null);
   const closedRef = useRef(false);
@@ -144,6 +150,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
         break;
       }
       case 'network': setNetwork(payload); break;
+      case 'bitrate': setBitrate(payload.kbps); break;
       case 'autoplay-blocked': setAutoplayBlocked(true); break;
       case 'autoplay-ok': setAutoplayBlocked(false); break;
       case 'exception': console.warn('[Agora] media exception', payload); break;
@@ -158,6 +165,8 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
         channel: initialCall.channel,
         user,
         volume: volumeRef.current,
+        echoMode: Number(getItem('echoMode') in ECHO_LEVELS ? getItem('echoMode') : 1),
+        lowData: getItem('lowData') === '1',
         onEvent: handleRtc,
       });
     }
@@ -238,6 +247,23 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     sessionRef.current?.setVolume(volume);
     setItem('callVolume', String(volume));
   }, [volume]);
+
+  /* ---- کاهش اکو و حالت اینترنت ضعیف ---- */
+  useEffect(() => { sessionRef.current?.setEchoMode(echoMode); setItem('echoMode', String(echoMode)); }, [echoMode]);
+  useEffect(() => {
+    sessionRef.current?.setLowData(lowData);
+    setItem('lowData', lowData ? '1' : '0');
+    if (!sessionRef.current) setBitrate(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
+  }, [lowData]);
+
+  /* ---- قطع و وصل شدن اینترنت دستگاه ---- */
+  useEffect(() => {
+    const goOnline = () => { setOnline(true); pollNowRef.current?.(); };
+    const goOffline = () => setOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => { window.removeEventListener('online', goOnline); window.removeEventListener('offline', goOffline); };
+  }, []);
 
   /* ---- روشن ماندن صفحه حین تماس + بیدار کردن صدا هنگام بازگشت ---- */
   useEffect(() => {
@@ -363,7 +389,12 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
             <NetBars quality={worst || 0} />
           </div>
         )}
-        {weak && <p className="call-warning">اینترنت ضعیف است؛ ممکن است صدا بریده‌بریده برسد</p>}
+        {!online && inCall && <p className="call-warning">اینترنت دستگاه قطع است؛ به‌محض وصل شدن، تماس ادامه پیدا می‌کند</p>}
+        {weak && online && (
+          <p className="call-warning">
+            اینترنت ضعیف است؛ ممکن است صدا بریده‌بریده برسد{lowData ? '' : ' — «اینترنت ضعیف» را روشن کن'}
+          </p>
+        )}
         {inCall && autoplayBlocked && (
           <button className="audio-resume needs-gesture" onClick={resumePlayback}>برای شنیدن صدا اینجا را لمس کن 🔊</button>
         )}
@@ -374,12 +405,23 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
               id="remote-volume"
               type="range"
               min="40"
-              max="200"
+              max="150"
               step="10"
               value={volume}
               onChange={(event) => setVolume(Number(event.target.value))}
               aria-label="تنظیم صدای مخاطب"
             />
+          </div>
+        )}
+        {inCall && volume > 110 && <p className="call-hint">صدای زیاد، اکو را بیشتر می‌کند</p>}
+        {inCall && (
+          <div className="chips">
+            <button className={`chip ${echoMode ? 'on' : ''}`} onClick={() => setEchoMode((m) => (m + 1) % 3)}>
+              کاهش اکو: {ECHO_LEVELS[echoMode].label}
+            </button>
+            <button className={`chip ${lowData ? 'on' : ''}`} onClick={() => setLowData((v) => !v)}>
+              اینترنت ضعیف: {lowData ? 'روشن' : 'خاموش'}
+            </button>
           </div>
         )}
         {inCall && (
@@ -399,8 +441,9 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
               <span>دریافت {qualityLabel(network.downlink)}</span>
               {stats.rtt !== null && <span>RTT {Math.round(stats.rtt)}ms</span>}
               {stats.delay !== null && <span>تأخیر صدا {Math.round(stats.delay)}ms</span>}
-              {stats.send !== null && <span>ارسال {Math.round(stats.send / 1000)}kbps</span>}
-              {stats.recv !== null && <span>دریافت {Math.round(stats.recv / 1000)}kbps</span>}
+              <span>نرخ ارسال صدا {bitrate}kbps</span>
+              {stats.send !== null && <span>ترافیک ارسال {Math.round(stats.send / 1000)}kbps</span>}
+              {stats.recv !== null && <span>ترافیک دریافت {Math.round(stats.recv / 1000)}kbps</span>}
             </div>
             {status && <p className="rtc-status">{status}</p>}
           </>

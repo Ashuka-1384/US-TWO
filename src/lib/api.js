@@ -16,20 +16,52 @@ async function request(url, { method = 'GET', body, timeout = 12000 } = {}) {
     catch { data = { error: raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) || 'پاسخ سرور خوانده نشد' }; }
     return { ok: response.ok, status: response.status, data };
   } catch (error) {
-    if (error?.name === 'AbortError') throw new Error('سرور دیر پاسخ داد؛ اینترنت را بررسی کن');
-    throw new Error('ارتباط با سرور برقرار نشد؛ اینترنت را بررسی کن');
+    const failure = new Error(error?.name === 'AbortError' ? 'سرور دیر پاسخ داد؛ اینترنت را بررسی کن' : 'ارتباط با سرور برقرار نشد؛ اینترنت را بررسی کن');
+    failure.network = true; // خطای شبکه: برای درخواست‌های بی‌خطر می‌شود دوباره تلاش کرد
+    throw failure;
   } finally {
     clearTimeout(timer);
   }
 }
 
 const must = ({ ok, status, data }, fallback) => {
-  if (!ok) throw new Error(`${data.error || fallback}${data.error ? '' : ` (HTTP ${status})`}`);
+  if (!ok) {
+    const error = new Error(`${data.error || fallback}${data.error ? '' : ` (HTTP ${status})`}`);
+    error.status = status;
+    throw error;
+  }
   return data;
 };
 
-export const callRequest = async (action, from, callId) =>
-  must(await request('/api/call', { method: 'POST', body: { action, from, callId } }), 'درخواست تماس ناموفق بود');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** برای اینترنت ناپایدار: خطای شبکه و خطای ۵xx سرور را چند بار با فاصله‌ی فزاینده دوباره امتحان می‌کند. */
+async function withRetry(fn, { tries = 3, delay = 700 } = {}) {
+  let last;
+  for (let i = 0; i < tries; i += 1) {
+    try { return await fn(); }
+    catch (error) {
+      last = error;
+      if (!(error.network || error.status >= 500) || i === tries - 1) throw error;
+      await sleep(delay * (i + 1));
+    }
+  }
+  throw last;
+}
+
+export const callRequest = async (action, from, callId) => {
+  const run = async () => must(await request('/api/call', { method: 'POST', body: { action, from, callId } }), 'درخواست تماس ناموفق بود');
+  if (action === 'start') return run(); // شروع تماس تکرار نمی‌شود تا دو تماس ساخته نشود
+  try {
+    return await withRetry(run, { tries: 3 });
+  } catch (error) {
+    // اگر پاسخ پذیرش در راه گم شده باشد، سرور برای تلاش دوم ۴۰۹ می‌دهد؛ ولی تماس در واقع پذیرفته شده است.
+    if (action === 'accept' && error.status === 409) {
+      const data = await fetchCall(callId, from).catch(() => null);
+      if (data?.call?.status === 'accepted' && data.call.to_user === from) return { call: data.call };
+    }
+    throw error;
+  }
+};
 
 export const fetchCall = async (id, user) =>
   (await request(`/api/call?id=${encodeURIComponent(id)}&user=${encodeURIComponent(user)}`, { timeout: 8000 })).data;
@@ -38,7 +70,10 @@ export const fetchInbox = async (user) =>
   (await request(`/api/call?inbox=1&user=${encodeURIComponent(user)}`, { timeout: 8000 })).data;
 
 export const fetchAgoraToken = async (callId, user) => {
-  const data = must(await request('/api/agora-token', { method: 'POST', body: { callId, user }, timeout: 15000 }), 'دریافت Agora Token ناموفق بود');
+  const data = await withRetry(
+    async () => must(await request('/api/agora-token', { method: 'POST', body: { callId, user }, timeout: 15000 }), 'دریافت Agora Token ناموفق بود'),
+    { tries: 4, delay: 800 },
+  );
   if (!data.token || !data.appId || !Number.isInteger(data.uid)) throw new Error('پاسخ Token ناقص است');
   return data;
 };

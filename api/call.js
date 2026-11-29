@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { store, USERS, other, getPush, readBody } from './_shared.js';
 
-const RING_TIMEOUT_MS = 45_000;
+const RING_TIMEOUT_MS = 60_000; // کمی بیشتر؛ برای مخاطبی که اینترنتش ناپایدار است و دیرتر اعلان می‌گیرد
 const MAX_CALL_MS = 6 * 60 * 60 * 1000;
 // کلاینت‌ها در حالت اتصال هر ~۵ ثانیه heartbeat می‌فرستند؛ مرورگرهای موبایل در پس‌زمینه تایمرها را کند می‌کنند،
 // پس مهلت سخاوتمندانه‌تر از قبل (۹۰ ثانیه) است تا تماس بی‌دلیل قطع نشود.
-const IDLE_TIMEOUT_MS = 150_000;
+const IDLE_TIMEOUT_MS = 180_000;
 const SEEN_WRITE_EVERY_MS = 12_000; // برای کم کردن نوشتن در دیتابیس
 const APPLE_BURSTS = 3;
 const APPLE_GAP_MS = 4500;
@@ -65,7 +65,7 @@ async function startCallPush(from, callId) {
       tag: apple ? `call-${callId}-${seq}` : `call-${callId}`,
     });
     try {
-      await webpush.sendNotification(subscription, payload, { TTL: 45, urgency: 'high', timeout: SEND_TIMEOUT_MS });
+      await webpush.sendNotification(subscription, payload, { TTL: 60, urgency: 'high', timeout: SEND_TIMEOUT_MS });
       return true;
     } catch (error) {
       state.lastError = error;
