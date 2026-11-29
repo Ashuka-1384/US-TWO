@@ -1,7 +1,7 @@
 {
   "name": "us-two",
   "private": true,
-  "version": "2.4.0",
+  "version": "2.3.1",
   "type": "module",
   "engines": {
     "node": ">=20"

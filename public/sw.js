@@ -5,7 +5,7 @@
  * قانون مهم: هر Push باید یک اعلان قابل‌مشاهده نشان بدهد. اگر Push بی‌اعلان بماند، iOS و Chrome
  * پس از چند بار اشتراک را غیرفعال می‌کنند و اعلان‌ها «بدون هیچ خطایی» قطع می‌شوند.
  */
-const VERSION = 'v17';
+const VERSION = 'v18';
 const SHELL_CACHE = `us-two-shell-${VERSION}`;
 const META_CACHE = 'us-two-meta';
 const STOP_CACHE = 'us-two-call-stops-v1';

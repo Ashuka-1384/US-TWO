@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RtcSession, describeRtcError, isUnrecoverableRtcError, preloadAgora, AUDIO } from '../lib/rtc.js';
+import { RtcSession, describeRtcError, isUnrecoverableRtcError, preloadAgora, AUDIO, PROXY_KEY } from '../lib/rtc.js';
 import { dlog, getLog, environmentSummary } from '../lib/debuglog.js';
 import { callRequest, fetchCall } from '../lib/api.js';
 import { unlockAudio, resumeOwnAudio } from '../lib/audio.js';
@@ -47,12 +47,13 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [stats, setStats] = useState({ rtt: null, send: null, recv: null, delay: null });
   const [capture, setCapture] = useState({});
   const [seconds, setSeconds] = useState(0);
-  const [lowData, setLowData] = useState(() => getItem('lowData2') === '1');
+  const [lowData, setLowData] = useState(() => getItem('lowData') === '1');
   const [bitrate, setBitrate] = useState(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [attempt, setAttempt] = useState(0);
   const [canRetry, setCanRetry] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [stableRoute, setStableRoute] = useState(() => getItem(PROXY_KEY) === '5');
 
   const sessionRef = useRef(null);
   const closedRef = useRef(false);
@@ -184,7 +185,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
       channel: initialCall.channel,
       user,
       volume: volumeRef.current,
-      lowData: getItem('lowData2') === '1',
+      lowData: getItem('lowData') === '1',
       safe,
       // رویدادهای نشست‌های قدیمی (بعد از تلاش مجدد) نادیده گرفته می‌شوند
       onEvent: (type, payload) => { if (sessionRef.current === session) handleRtc(type, payload); },
@@ -312,7 +313,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   /* ---- حالت اینترنت ضعیف (فقط دستی) ---- */
   useEffect(() => {
     sessionRef.current?.setLowData(lowData);
-    setItem('lowData2', lowData ? '1' : '0');
+    setItem('lowData', lowData ? '1' : '0');
     if (!sessionRef.current) setBitrate(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   }, [lowData]);
 
@@ -384,6 +385,12 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     } catch {
       if (!closedRef.current) fail(acceptError?.message || 'پاسخ به تماس ناموفق بود');
     }
+  };
+
+  const toggleRoute = () => {
+    const next = !stableRoute;
+    setStableRoute(next);
+    setItem(PROXY_KEY, next ? '5' : '0'); // از تماس بعدی اعمال می‌شود
   };
 
   const retryRtc = () => {
@@ -486,6 +493,9 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
           <div className="chips">
             <button className={`chip ${lowData ? 'on' : ''}`} onClick={() => setLowData((v) => !v)}>
               اینترنت ضعیف: {lowData ? 'روشن' : 'خاموش'}
+            </button>
+            <button className={`chip ${stableRoute ? 'on' : ''}`} onClick={toggleRoute}>
+              مسیر پایدار (تماس بعدی): {stableRoute ? 'روشن' : 'خاموش'}
             </button>
           </div>
         )}
