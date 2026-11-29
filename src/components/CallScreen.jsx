@@ -47,7 +47,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [stats, setStats] = useState({ rtt: null, send: null, recv: null, delay: null });
   const [capture, setCapture] = useState({});
   const [seconds, setSeconds] = useState(0);
-  const [lowData, setLowData] = useState(() => getItem('lowData') === '1');
+  const [lowData, setLowData] = useState(() => getItem('lowData2') === '1');
   const [bitrate, setBitrate] = useState(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [attempt, setAttempt] = useState(0);
@@ -184,7 +184,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
       channel: initialCall.channel,
       user,
       volume: volumeRef.current,
-      lowData: getItem('lowData') === '1',
+      lowData: getItem('lowData2') === '1',
       safe,
       // رویدادهای نشست‌های قدیمی (بعد از تلاش مجدد) نادیده گرفته می‌شوند
       onEvent: (type, payload) => { if (sessionRef.current === session) handleRtc(type, payload); },
@@ -312,7 +312,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   /* ---- حالت اینترنت ضعیف (فقط دستی) ---- */
   useEffect(() => {
     sessionRef.current?.setLowData(lowData);
-    setItem('lowData', lowData ? '1' : '0');
+    setItem('lowData2', lowData ? '1' : '0');
     if (!sessionRef.current) setBitrate(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   }, [lowData]);
 

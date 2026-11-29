@@ -49,10 +49,12 @@ export function resumeAgoraAudio() {
 const num = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
 export const AUDIO = {
   sampleRate: 48000,
-  // همان پروفایل نسخه‌ی ۱۰ که صدایش تأیید شده بود: ۴۸kHz تک‌کاناله، ۴۸kbps (Opus پهن‌باند کامل برای گفتار)
-  bitrate: num(import.meta.env.VITE_AUDIO_BITRATE, 48),
-  // فقط وقتی کاربر خودش دکمه‌ی «اینترنت ضعیف» را بزند؛ هیچ‌وقت خودکار کیفیت پایین نمی‌آید
-  lowBitrate: num(import.meta.env.VITE_AUDIO_LOW_BITRATE, 32),
+  // ۴۸kHz تک‌کاناله ۳۲kbps: همان نرخی که کاربر در حالت «اینترنت ضعیف» صدایش را بهتر یافت.
+  // بسته‌ی کوچک‌تر در شبکه‌ی واقعی کمتر گم می‌شود و صدای واضح‌تر و بدون لکنت می‌رسد.
+  // (نام متغیر عمداً جدید است تا مقدار قدیمی ۴۰/۴۸ در Vercel آن را override نکند.)
+  bitrate: num(import.meta.env.VITE_AUDIO_KBPS, 32),
+  // دکمه‌ی دستی «اینترنت ضعیف»: برای شبکه‌ی خیلی بد
+  lowBitrate: num(import.meta.env.VITE_AUDIO_LOW_KBPS, 24),
   proxyMode: Number(import.meta.env.VITE_AGORA_CLOUD_PROXY_MODE || 0),
 };
 
