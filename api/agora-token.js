@@ -12,7 +12,23 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'روش درخواست نامعتبر است' });
 
   try {
-    const { callId, user } = readBody(req);
+    const { callId, user, diag } = readBody(req);
+
+    // حالت عیب‌یابی: Token برای یک کانال آزمایشی ثابت (بدون نیاز به تماس) تا بتوان اتصال واقعی به Agora را از خود برنامه سنجید.
+    if (diag === true) {
+      if (!USERS.includes(user)) return res.status(400).json({ error: 'کاربر معتبر نیست' });
+      const appId = env('VITE_AGORA_APP_ID');
+      const appCertificate = env('AGORA_APP_CERTIFICATE');
+      if (!appId || !appCertificate) {
+        return res.status(500).json({ error: 'تنظیمات Agora کامل نیست؛ VITE_AGORA_APP_ID و AGORA_APP_CERTIFICATE را در ENV قرار بده.' });
+      }
+      const channel = `diag_${user}`;
+      const uid = USER_UID[user];
+      stage = 'تولید Token آزمایشی';
+      const token = generateRtcToken({ appId, appCertificate, channel, uid, ttlSeconds: 600 });
+      return res.status(200).json({ appId, token, uid, channel, expireAt: Math.floor(Date.now() / 1000) + 600 });
+    }
+
     if (!callId || typeof callId !== 'string' || !USERS.includes(user)) {
       return res.status(400).json({ error: 'شناسه تماس یا کاربر معتبر نیست' });
     }

@@ -1,3 +1,5 @@
+import { dlog } from './debuglog.js';
+
 /* لایه‌ی درخواست به API؛ همه با timeout تا شبکه‌ی کند، رابط را قفل نکند */
 async function request(url, { method = 'GET', body, timeout = 12000 } = {}) {
   const controller = new AbortController();
@@ -11,11 +13,13 @@ async function request(url, { method = 'GET', body, timeout = 12000 } = {}) {
       signal: controller.signal,
     });
     const raw = await response.text();
+    if (!response.ok) dlog('api', `${method} ${url.split('?')[0]} → HTTP ${response.status}`);
     let data = {};
     try { data = raw ? JSON.parse(raw) : {}; }
     catch { data = { error: raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) || 'پاسخ سرور خوانده نشد' }; }
     return { ok: response.ok, status: response.status, data };
   } catch (error) {
+    dlog('api', `${method} ${url.split('?')[0]} → ${error?.name === 'AbortError' ? 'timeout' : 'network error'}`);
     const failure = new Error(error?.name === 'AbortError' ? 'سرور دیر پاسخ داد؛ اینترنت را بررسی کن' : 'ارتباط با سرور برقرار نشد؛ اینترنت را بررسی کن');
     failure.network = true; // خطای شبکه: برای درخواست‌های بی‌خطر می‌شود دوباره تلاش کرد
     throw failure;
@@ -88,3 +92,11 @@ export const getPushInfo = async (user, endpoint) => {
 
 export const savePushSubscription = async (user, subscription) =>
   must(await request('/api/subscribe', { method: 'POST', body: { user, subscription } }), 'ثبت اشتراک روی سرور ناموفق بود');
+
+export const fetchDiagToken = async (user) =>
+  must(await request('/api/agora-token', { method: 'POST', body: { diag: true, user }, timeout: 15000 }), 'دریافت Token آزمایشی ناموفق بود');
+
+export const fetchHealth = async () => {
+  const { ok, status, data } = await request('/api/health?token=1', { timeout: 15000 });
+  return { ok, status, data };
+};

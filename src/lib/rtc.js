@@ -1,5 +1,7 @@
 import { fetchAgoraToken } from './api.js';
 import { EchoGate, ECHO_LEVELS } from './echo.js';
+import { dlog } from './debuglog.js';
+import { getItem, setItem } from './storage.js';
 
 /* ------------------------------------------------------------------ */
 /*  بارگذاری تنبل SDK  (حدود ۱ مگابایت؛ فقط وقتی تماس لازم شد لود می‌شود) */
@@ -7,9 +9,18 @@ import { EchoGate, ECHO_LEVELS } from './echo.js';
 let agoraPromise = null;
 let agoraRef = null;
 
+async function importAgora() {
+  let last;
+  for (let i = 0; i < 3; i += 1) {
+    try { return await import('agora-rtc-sdk-ng'); }
+    catch (error) { last = error; dlog('sdk', `load failed (${i + 1}/3): ${error?.message || error}`); await new Promise((r) => setTimeout(r, 800 * (i + 1))); }
+  }
+  throw last;
+}
+
 export function loadAgora() {
   if (!agoraPromise) {
-    agoraPromise = import('agora-rtc-sdk-ng')
+    agoraPromise = importAgora()
       .then((m) => {
         const A = m.default || m;
         try { A.setLogLevel?.(3); } catch {}   // فقط خطاها
@@ -44,7 +55,7 @@ export const AUDIO = {
   proxyMode: Number(import.meta.env.VITE_AGORA_CLOUD_PROXY_MODE || 0),
 };
 
-const JOIN_TIMEOUT_MS = 15_000;
+const JOIN_TIMEOUT_MS = 25_000; // فقط شبکه‌پناه: خود SDK معمولاً زودتر خطا می‌دهد؛ این مهلت جلوی گیر کردن ابدی را می‌گیرد
 const FATAL_JOIN_RE = /INVALID_PARAMS|UID_CONFLICT|INVALID_OPERATION/i;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const withTimeout = (promise, ms) => Promise.race([
@@ -56,19 +67,30 @@ const PERMISSION_RE = /PERMISSION_DENIED|NotAllowed|Permission denied|Permission
 const NO_DEVICE_RE = /DEVICE_NOT_FOUND|NotFound|DevicesNotFound/i;
 const BUSY_RE = /NOT_READABLE|NotReadable|TrackStartError|Could not start/i;
 
+const CHUNK_RE = /dynamically imported module|Importing a module script failed|ChunkLoadError|Failed to fetch dynamically/i;
+const GATEWAY_RE = /CAN_NOT_GET_GATEWAY_SERVER|NETWORK_TIMEOUT|WS_ABORT|WS_DISCONNECT|NETWORK_ERROR|OPERATION_ABORTED|UNEXPECTED_RESPONSE/i;
+export const isUnrecoverableRtcError = (error) => {
+  const message = String(error?.code || '') + ' ' + String(error?.message || error);
+  return PERMISSION_RE.test(message) || NO_DEVICE_RE.test(message) || BUSY_RE.test(message);
+};
+
 export function describeRtcError(error) {
   const message = String(error?.code || '') + ' ' + String(error?.message || error);
-  if (PERMISSION_RE.test(message)) return 'اجازه‌ی دسترسی به میکروفون داده نشد. از تنظیمات مرورگر/گوشی، Microphone را برای این برنامه فعال کن و دوباره تماس بگیر.';
+  const code = error?.code ? ` [${error.code}]` : '';
+  if (PERMISSION_RE.test(message)) return 'اجازه‌ی دسترسی به میکروفون داده نشد. از تنظیمات مرورگر/گوشی، Microphone را برای این برنامه فعال کن و دوباره تلاش کن.';
   if (NO_DEVICE_RE.test(message)) return 'میکروفونی روی این دستگاه پیدا نشد.';
   if (BUSY_RE.test(message)) return 'میکروفون در اختیار برنامه‌ی دیگری است (مثلاً تماس تلفنی یا برنامه‌ی ضبط). آن را ببند و دوباره امتحان کن.';
-  return `اتصال ناموفق بود: ${String(error?.message || error)}`;
+  if (CHUNK_RE.test(message)) return 'بخش صوتی برنامه بارگذاری نشد (اینترنت ناپایدار). برنامه را کامل ببند، دوباره باز کن و تلاش کن.';
+  if (GATEWAY_RE.test(message)) return `اتصال به سرور صوتی برقرار نشد${code}. اینترنت ناپایدار است یا دسترسی به Agora محدود شده؛ «تلاش دوباره» را بزن یا از «عیب‌یابی اتصال» مسیر مناسب را پیدا کن.`;
+  return `اتصال ناموفق بود${code}: ${String(error?.message || error)}`;
 }
 
 /* میکروفون: AEC + کاهش نویز + AGC (کنترل خودکار بلندی) هر سه روشن.
  * AGC قبلاً خاموش بود و باعث می‌شد صدای گوینده کم و ناپایدار برسد. */
-async function createMic(A, kbps = AUDIO.bitrate) {
+async function createMic(A, kbps = AUDIO.bitrate, safe = false) {
   const flags = { AEC: true, ANS: true, AGC: true };
-  const attempts = [
+  // «حالت امن»: ساده‌ترین تنظیم ممکن؛ فقط پیش‌فرض‌های خود Agora
+  const attempts = safe ? [() => A.createMicrophoneAudioTrack()] : [
     () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: { sampleRate: AUDIO.sampleRate, stereo: false, bitrate: kbps } }),
     () => A.createMicrophoneAudioTrack({ ...flags, encoderConfig: 'music_standard' }),
     () => A.createMicrophoneAudioTrack(), // پیش‌فرض‌های خود Agora؛ سازگارترین حالت
@@ -99,7 +121,7 @@ async function createMic(A, kbps = AUDIO.bitrate) {
  * رویدادها از طریق onEvent(type, payload) می‌رسند.
  */
 export class RtcSession {
-  constructor({ callId, channel, user, volume = 100, echoMode = 1, lowData = false, onEvent }) {
+  constructor({ callId, channel, user, volume = 100, echoMode = 1, lowData = false, safe = false, onEvent }) {
     this.callId = callId;
     this.channel = channel;
     this.user = user;
@@ -112,7 +134,8 @@ export class RtcSession {
     this.gateFails = 0;
     this.micGain = 100;
     this.bitrateKbps = lowData ? AUDIO.lowBitrate : AUDIO.bitrate;
-    this.adaptiveOk = true;
+    this.safe = safe;               // حالت امن: بدون گیت اکو و بدون نرخ تطبیقی؛ فقط ساده‌ترین مسیر
+    this.adaptiveOk = !safe;
     this.badTicks = 0;
     this.goodTicks = 0;
     this.A = null;
@@ -140,6 +163,11 @@ export class RtcSession {
   }
 
   emit(type, payload) {
+    if (type !== 'network' && type !== 'levels') {
+      let detail = '';
+      try { detail = typeof payload === 'string' ? payload : payload === undefined ? '' : JSON.stringify(payload); } catch {}
+      dlog('rtc', `${type} ${detail}`.trim());
+    }
     try { this.onEvent?.(type, payload); } catch (error) { console.warn('[rtc] handler error', error); }
   }
 
@@ -151,7 +179,7 @@ export class RtcSession {
     // همه‌ی کارهای مستقل با هم شروع می‌شوند؛ قبلاً پشت‌سرهم بودند و اتصال را چند ثانیه کند می‌کردند.
     const agoraP = loadAgora();
     const tokenP = fetchAgoraToken(this.callId, this.user);
-    const micP = agoraP.then((A) => createMic(A, this.lowData ? AUDIO.lowBitrate : AUDIO.bitrate));
+    const micP = agoraP.then((A) => createMic(A, this.lowData ? AUDIO.lowBitrate : AUDIO.bitrate, this.safe));
     const [a, t, m] = await Promise.allSettled([agoraP, tokenP, micP]);
     if (m.status === 'fulfilled' && (a.status !== 'fulfilled' || t.status !== 'fulfilled' || this.closed)) {
       try { m.value.close(); } catch {}
@@ -175,8 +203,8 @@ export class RtcSession {
     try { client.enableAudioVolumeIndicator(); } catch {}
     this.markJoined();
     this.emit('joined');
-    this.startGate();
-    if (this.lowData) this.applyBitrate(AUDIO.lowBitrate);
+    if (!this.safe) this.startGate();
+    if (this.lowData && !this.safe) this.applyBitrate(AUDIO.lowBitrate);
 
     // اگر طرف مقابل قبل از ما منتشر کرده باشد، همین حالا بگیرش.
     for (const remoteUser of client.remoteUsers || []) {
@@ -192,26 +220,41 @@ export class RtcSession {
    */
   async connect(token) {
     const forced = [3, 5].includes(AUDIO.proxyMode) ? AUDIO.proxyMode : 0;
-    const plan = [forced, forced, forced || 5];
+    const saved = Number(getItem('agoraMode'));
+    const remembered = saved === 3 || saved === 5 ? saved : 0;
+    // مسیرها به ترتیب: (۰ = مستقیم، ۳/۵ = Cloud Proxy). مسیری که قبلاً جواب داده اولویت دارد.
+    let plan;
+    if (this.safe) plan = [0, forced || 5, 0];
+    else if (forced) plan = [forced, 0, forced];
+    else plan = remembered ? [remembered, 0, 5] : [0, 0, 5];
+
     let lastError;
     for (let i = 0; i < plan.length; i += 1) {
       if (this.closed) return false;
+      const mode = plan[i];
       const client = this.A.createClient({ mode: 'rtc', codec: 'vp8' }); // codec برای ClientConfig الزامی است؛ ویدئویی منتشر نمی‌شود
-      if (plan[i]) { try { client.startProxyServer(plan[i]); } catch {} }
+      if (mode) { try { client.startProxyServer(mode); } catch (error) { dlog('rtc', `proxy ${mode} unavailable: ${error?.message || error}`); } }
       this.client = client;
       this.bindClient(client, token);
       this.emit('status', i === 0 ? 'در حال ورود به کانال صوتی' : `اینترنت ناپایدار است؛ تلاش دوباره (${i + 1} از ${plan.length})`);
+      dlog('rtc', `join attempt ${i + 1}/${plan.length} mode=${mode || 'direct'}`);
+      const t0 = Date.now();
+      const joining = client.join(token.appId, this.channel, token.token, token.uid);
+      joining.catch(() => {}); // اگر مهلت تمام شود و بعداً شکست بخورد، خطای کنترل‌نشده نمی‌ماند
       try {
-        await withTimeout(client.join(token.appId, this.channel, token.token, token.uid), JOIN_TIMEOUT_MS);
+        await withTimeout(joining, JOIN_TIMEOUT_MS);
+        dlog('rtc', `joined in ${Date.now() - t0}ms mode=${mode || 'direct'}`);
+        if (mode !== remembered) setItem('agoraMode', String(mode)); // مسیرِ موفق را به خاطر بسپار
         return true;
       } catch (error) {
         lastError = error;
+        dlog('rtc', `join failed: ${error?.code || ''} ${error?.message || error}`);
         try { client.removeAllListeners?.(); } catch {}
         try { await client.leave(); } catch {}
         if (this.client === client) this.client = null;
         if (this.closed) return false;
         if (FATAL_JOIN_RE.test(String(error?.code || '') + ' ' + String(error?.message || error))) throw error;
-        if (i < plan.length - 1) await sleep(1200 * (i + 1));
+        if (i < plan.length - 1) await sleep(1000 * (i + 1));
       }
     }
     throw lastError;
@@ -399,7 +442,7 @@ export class RtcSession {
     this.recovering = true;
     this.recoverTries += 1;
     try {
-      const next = await createMic(this.A, this.bitrateKbps);
+      const next = await createMic(this.A, this.bitrateKbps, this.safe);
       next.on?.('track-ended', this.micEnded);
       if (this.muted) await next.setMuted(true).catch(() => {});
       const old = this.mic;

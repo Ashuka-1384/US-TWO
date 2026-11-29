@@ -98,6 +98,7 @@ export default function Panel({ user, onExit, onCall, callBusy, statusMessage })
         )}
         {pushTestStatus && <p className="hint push-test-status">{pushTestStatus}</p>}
         {push === 'checking' && <p className="hint">در حال بررسی وضعیت اعلان تماس…</p>}
+        <a className="diag-link" href="/?diag=1">عیب‌یابی اتصال</a>
       </div>
     </main>
   );

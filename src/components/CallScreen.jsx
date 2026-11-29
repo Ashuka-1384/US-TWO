@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RtcSession, describeRtcError, preloadAgora, AUDIO } from '../lib/rtc.js';
+import { RtcSession, describeRtcError, isUnrecoverableRtcError, preloadAgora, AUDIO } from '../lib/rtc.js';
+import { dlog, getLog, environmentSummary } from '../lib/debuglog.js';
 import { ECHO_LEVELS } from '../lib/echo.js';
 import { callRequest, fetchCall } from '../lib/api.js';
 import { unlockAudio, resumeOwnAudio } from '../lib/audio.js';
@@ -7,8 +8,10 @@ import { getItem, setItem } from '../lib/storage.js';
 
 const TERMINAL = ['rejected', 'ended', 'missed'];
 const PEER_LEFT_GRACE_MS = 30_000;   // اینترنت مخاطب ممکن است لحظه‌ای قطع شود؛ تا ۳۰ ثانیه منتظر برگشتنش می‌مانیم
+const MAX_RTC_ATTEMPTS = 3;          // تلاش خودکار برای اتصال صدا؛ از تلاش دوم «حالت امن» (ساده‌ترین تنظیمات) استفاده می‌شود
 const RECONNECT_LIMIT_MS = 90_000;   // با اینترنت ناپایدار، تا ۹۰ ثانیه برای اتصال مجدد صبر می‌کنیم
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const displayName = (id) => (id === 'benita' ? 'بنیتا' : 'متین');
 const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const qualityLabel = (q) => ({ 1: 'عالی', 2: 'خوب', 3: 'متوسط', 4: 'ضعیف', 5: 'خیلی ضعیف', 6: 'قطع' }[q] || '—');
@@ -50,11 +53,15 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const [lowData, setLowData] = useState(() => getItem('lowData') === '1');
   const [bitrate, setBitrate] = useState(lowData ? AUDIO.lowBitrate : AUDIO.bitrate);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const [attempt, setAttempt] = useState(0);
+  const [canRetry, setCanRetry] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const sessionRef = useRef(null);
   const closedRef = useRef(false);
   const endingRef = useRef(false);
   const startedRef = useRef(false);
+  const runningRef = useRef(false);
   const phaseRef = useRef(phase);
   const volumeRef = useRef(volume);
   const connectedAtRef = useRef(0);
@@ -87,20 +94,35 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     }, 1600);
   }, [clearTimers, onClose]);
 
-  /* شکست فنی: خطا نشان بده و به سرور بگو تماس تمام شد */
+  /* شکست قطعی (مثلاً پذیرش تماس ناموفق بود): خطا نشان بده و تماس را تمام کن */
   const fail = useCallback((message) => {
     if (closedRef.current || endingRef.current) return;
     endingRef.current = true;
+    dlog('call', `FAIL: ${message}`);
     clearTimers();
     setError(message);
+    setCanRetry(false);
     setPhase('error');
     sessionRef.current?.leave();
     callRequest('end', user, initialCall.id).catch(() => {});
   }, [clearTimers, initialCall.id, user]);
 
+  /* شکست اتصال صدا: تماس روی سرور زنده می‌ماند و کاربر می‌تواند «تلاش دوباره» بزند */
+  const rtcFail = useCallback((message) => {
+    if (closedRef.current || endingRef.current) return;
+    dlog('call', `RTC FAIL: ${message}`);
+    clearTimers();
+    setError(message);
+    setCanRetry(true);
+    setPhase('error');
+    const old = sessionRef.current;
+    sessionRef.current = null;
+    old?.leave();
+  }, [clearTimers]);
+
   const publishNow = useCallback(() => {
-    sessionRef.current?.publish().catch((e) => fail(describeRtcError(e)));
-  }, [fail]);
+    sessionRef.current?.publish().catch((e) => dlog('call', `publish failed: ${e?.message || e}`));
+  }, []);
 
   const handleRtc = useCallback((type, payload) => {
     if (closedRef.current) return;
@@ -158,31 +180,75 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     }
   }, [direction, fail, finish, initialCall.id, publishNow, user]);
 
-  const ensureSession = useCallback(() => {
-    if (!sessionRef.current) {
-      sessionRef.current = new RtcSession({
-        callId: initialCall.id,
-        channel: initialCall.channel,
-        user,
-        volume: volumeRef.current,
-        echoMode: Number(getItem('echoMode') in ECHO_LEVELS ? getItem('echoMode') : 1),
-        lowData: getItem('lowData') === '1',
-        onEvent: handleRtc,
-      });
-    }
-    return sessionRef.current;
+  const makeSession = useCallback((safe) => {
+    sessionRef.current?.leave();
+    const echo = getItem('echoMode');
+    const session = new RtcSession({
+      callId: initialCall.id,
+      channel: initialCall.channel,
+      user,
+      volume: volumeRef.current,
+      echoMode: echo !== null && Number(echo) in ECHO_LEVELS ? Number(echo) : 1,
+      lowData: getItem('lowData') === '1',
+      safe,
+      // رویدادهای نشست‌های قدیمی (بعد از تلاش مجدد) نادیده گرفته می‌شوند
+      onEvent: (type, payload) => { if (sessionRef.current === session) handleRtc(type, payload); },
+    });
+    sessionRef.current = session;
+    return session;
   }, [handleRtc, initialCall.channel, initialCall.id, user]);
+
+  /**
+   * اتصال صدا با تلاش مجدد خودکار: تا ۳ بار، هر بار با نشست تازه (از بار دوم در «حالت امن»).
+   * gate: (اختیاری) وعده‌ی پذیرش تماس روی سرور؛ شکستش به‌عنوان خطای قطعی به فراخواننده برمی‌گردد.
+   */
+  const launchRtc = useCallback(async ({ gate = null, safeFirst = false } = {}) => {
+    if (runningRef.current || closedRef.current) return false;
+    runningRef.current = true;
+    let lastError = null;
+    let gateDone = !gate;
+    try {
+      for (let n = 1; n <= MAX_RTC_ATTEMPTS; n += 1) {
+        if (closedRef.current || endingRef.current) return false;
+        setAttempt(n);
+        setMicReady(false); setPublished(false); setRemoteAudio(false); setRemoteJoined(false); setReconnecting(false);
+        setCanRetry(false);
+        setPhase((p) => (p === 'error' || p === 'calling' ? 'connecting' : p));
+        const safe = safeFirst || n >= 2;
+        dlog('call', `rtc attempt ${n}/${MAX_RTC_ATTEMPTS} safe=${safe}`);
+        const session = makeSession(safe);
+        const started = session.start();
+        started.catch(() => {});
+        if (!gateDone) { await gate; gateDone = true; onAccepted?.(); } // اگر پذیرش شکست بخورد همین‌جا throw می‌شود (خارج از try)
+        try {
+          await started;
+          if (closedRef.current || endingRef.current || sessionRef.current !== session) return false;
+          await session.publish();
+          dlog('call', `rtc ready (attempt ${n})`);
+          return true;
+        } catch (error) {
+          lastError = error;
+          dlog('call', `rtc attempt ${n} failed: ${error?.code || ''} ${error?.message || error}`);
+          if (closedRef.current || endingRef.current) return false;
+          if (isUnrecoverableRtcError(error) || n === MAX_RTC_ATTEMPTS) break;
+          setStatus(`مشکل در اتصال صدا؛ تلاش دوباره (${n + 1} از ${MAX_RTC_ATTEMPTS})…`);
+          await sleep(1200 * n);
+        }
+      }
+      rtcFail(describeRtcError(lastError));
+      return false;
+    } finally {
+      runningRef.current = false;
+    }
+  }, [makeSession, onAccepted, rtcFail]);
 
   /* ---- تماس‌گیرنده: بعد از پاسخ مخاطب وارد کانال می‌شود (SDK از قبل پیش‌بارگذاری شده است) ---- */
   const beginCallerRtc = useCallback(() => {
     if (startedRef.current || closedRef.current) return;
     startedRef.current = true;
     setPhase((p) => (p === 'calling' ? 'connecting' : p));
-    const session = ensureSession();
-    session.start()
-      .then(() => session.publish())
-      .catch((e) => { if (!closedRef.current) fail(describeRtcError(e)); });
-  }, [ensureSession, fail]);
+    launchRtc();
+  }, [launchRtc]);
 
   useEffect(() => { preloadAgora(); }, []);
 
@@ -314,21 +380,29 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
     if (phase !== 'incoming') return;
     unlockAudio(); // باید مستقیم داخل gesture کاربر باشد
     setPhase('connecting');
-    let acceptError = null;
-    const session = ensureSession();
     // پذیرش روی سرور، دریافت Token، میکروفون و ورود به کانال همزمان انجام می‌شوند.
+    let acceptError = null;
     const accepted = callRequest('accept', user, initialCall.id).catch((e) => { acceptError = e; throw e; });
-    const started = session.start();
     accepted.catch(() => {});
-    started.catch(() => {});
+    startedRef.current = true;
     try {
-      await Promise.all([accepted, started]);
-      onAccepted?.();
-      await session.publish();
-    } catch (err) {
-      if (closedRef.current) return;
-      fail(acceptError ? (acceptError.message || 'پاسخ به تماس ناموفق بود') : describeRtcError(err));
+      await launchRtc({ gate: accepted });
+    } catch {
+      if (!closedRef.current) fail(acceptError?.message || 'پاسخ به تماس ناموفق بود');
     }
+  };
+
+  const retryRtc = () => {
+    if (runningRef.current || closedRef.current || endingRef.current) return;
+    unlockAudio();
+    setError('');
+    launchRtc({ safeFirst: true }); // بعد از یک شکست، مستقیم با ساده‌ترین تنظیمات
+  };
+
+  const copyReport = async () => {
+    const text = `${environmentSummary()}\ncall=${initialCall.id} dir=${direction} attempt=${attempt}\n---\n${getLog().join('\n')}`;
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2500); }
+    catch { setShowDetails(true); }
   };
 
   const decline = () => {
@@ -363,7 +437,7 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
   const labels = {
     incoming: 'تماس صوتی ورودی…',
     calling: 'در حال تماس با مخاطب…',
-    connecting: reconnecting ? 'اتصال ناپایدار است؛ در حال بازیابی…' : remoteJoined ? 'در حال اتصال صدا…' : 'در حال اتصال…',
+    connecting: reconnecting ? 'اتصال ناپایدار است؛ در حال بازیابی…' : remoteJoined ? 'در حال اتصال صدا…' : attempt > 1 ? `در حال اتصال… (تلاش ${attempt} از ${MAX_RTC_ATTEMPTS})` : 'در حال اتصال…',
     connected: 'تماس صوتی برقرار است',
     rejected: 'تماس رد شد',
     missed: 'پاسخی دریافت نشد',
@@ -449,7 +523,13 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
           </>
         )}
         {phase === 'error' && <p className="call-error">{error}</p>}
-        {phase === 'error' && status && <p className="rtc-status">{status}</p>}
+        {phase === 'error' && (
+          <>
+            <pre className="rtc-log" dir="ltr">{getLog().slice(-8).join('\n')}</pre>
+            <button className="rtc-toggle" onClick={copyReport}>{copied ? 'کپی شد ✓' : 'کپی گزارش خطا'}</button>
+          </>
+        )}
+        {phase === 'connecting' && status && !showDetails && attempt > 1 && <p className="rtc-status">{status}</p>}
         {direction === 'outgoing' && call.pushWarning && phase === 'calling' && <p className="call-warning">{call.pushWarning}</p>}
         {phase === 'connecting' && <span className="call-loader" aria-label="در حال اتصال" />}
       </div>
@@ -458,6 +538,11 @@ export default function CallScreen({ user, call: initialCall, direction, onClose
           <>
             <button className="decline" onClick={decline} aria-label="رد تماس">✕</button>
             <button className="answer" onClick={answer} aria-label="پاسخ به تماس">✓</button>
+          </>
+        ) : phase === 'error' && canRetry ? (
+          <>
+            <button className="answer" onClick={retryRtc} aria-label="تلاش دوباره برای اتصال">↻</button>
+            <button className="decline" onClick={hangup} aria-label="پایان تماس">✕</button>
           </>
         ) : TERMINAL.includes(phase) || phase === 'error' ? (
           <button className="decline single" onClick={() => { closedRef.current = true; onClose(); }} aria-label="بستن">×</button>

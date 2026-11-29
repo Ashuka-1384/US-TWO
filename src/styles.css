@@ -257,3 +257,20 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .chip { padding: .35rem .8rem; border-radius: 999px; font-size: .72rem; background: #ffffff14; border: 1px solid #ffffff2a; color: #ffffffcc; }
 .chip.on { background: #ffffff30; color: #fff; border-color: #ffffff66; }
 .call-hint { margin-top: .3rem; font-size: .7rem; opacity: .7; }
+
+.rtc-log { margin: .6rem auto 0; max-width: 92vw; max-height: 7.5rem; overflow: auto; padding: .5rem .6rem; text-align: left;
+  font-size: .6rem; line-height: 1.5; white-space: pre-wrap; word-break: break-word; border-radius: 10px; background: #00000066; color: #ffffffb3; }
+
+.diag-link { display: inline-block; margin-top: .5rem; font-size: .68rem; opacity: .55; color: inherit; text-decoration: underline; }
+.diag { position: fixed; inset: 0; overflow: auto; padding: calc(var(--st) + 1rem) 1rem 2rem; background: #0b0b10; color: #fff; z-index: 50; }
+.diag h1 { font-size: 1.2rem; margin: 0 0 .3rem; }
+.diag-sub { font-size: .75rem; opacity: .65; margin: 0 0 1rem; line-height: 1.8; }
+.diag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.diag-row { display: flex; gap: .6rem; padding: .6rem .7rem; border-radius: 12px; background: #ffffff0f; border: 1px solid #ffffff1a; }
+.diag-row.fail { border-color: #ff5a5a88; background: #ff5a5a14; }
+.diag-row.warn { border-color: #ffc85a88; }
+.diag-row div { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.diag-row small { font-size: .68rem; opacity: .75; line-height: 1.7; word-break: break-word; }
+.diag-advice { margin: 1rem 0 0; padding: .7rem .8rem; border-radius: 12px; background: #ffffff14; font: inherit; font-size: .78rem; line-height: 1.9; white-space: pre-wrap; }
+.diag-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.diag-actions .pill { text-decoration: none; }

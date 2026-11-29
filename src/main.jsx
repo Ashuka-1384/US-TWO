@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import Diagnostics from './components/Diagnostics.jsx';
 import './styles.css';
 
 if ('serviceWorker' in navigator) {
@@ -15,4 +16,6 @@ if ('serviceWorker' in navigator) {
       .catch(() => {});
   });
 }
-createRoot(document.getElementById('root')).render(<App />);
+// /?diag=1 → صفحه‌ی عیب‌یابی اتصال
+const Root = new URLSearchParams(window.location.search).has('diag') ? Diagnostics : App;
+createRoot(document.getElementById('root')).render(<Root />);
