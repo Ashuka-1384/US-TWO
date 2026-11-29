@@ -39,10 +39,3 @@ grant select, insert, update, delete on public.calls to service_role;
 -- اضافه کردن ستون‌ها برای دیتابیس‌هایی که جدول calls را از نسخه قبلی ساخته‌اند
 alter table public.calls add column if not exists from_seen_at timestamptz;
 alter table public.calls add column if not exists to_seen_at timestamptz;
-
-
--- ایندکس‌ها: پرس‌وجوی تماس ورودی هر ۲ ثانیه اجرا می‌شود و باید سبک بماند (اجرای دوباره بی‌خطر است)
-create index if not exists calls_to_status_idx   on public.calls (to_user, status, created_at desc);
-create index if not exists calls_from_status_idx on public.calls (from_user, status, created_at desc);
-create index if not exists calls_created_idx     on public.calls (created_at);
-create index if not exists subs_user_idx         on public.subs (user_name);

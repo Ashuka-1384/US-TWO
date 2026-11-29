@@ -56,10 +56,5 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), localApiPlugin()],
-    build: {
-      target: 'es2020',
-      chunkSizeWarningLimit: 1200, // SDK صوتی Agora حدود ۱ مگابایت است و فقط هنگام تماس لود می‌شود
-      rollupOptions: { output: { manualChunks: { react: ['react', 'react-dom'] } } },
-    },
   };
 });

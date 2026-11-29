@@ -1,7 +1,7 @@
 :root { --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); }
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
 html, body, #root { height: 100%; }
-body { font-family: 'Vazirmatn', Tahoma, system-ui, -apple-system, sans-serif; color: #fff; background: #000; overflow: hidden; -webkit-user-select: none; user-select: none; }
+body { font-family: 'Vazirmatn', system-ui, sans-serif; color: #fff; background: #000; overflow: hidden; -webkit-user-select: none; user-select: none; }
 button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 
 .stage { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -198,79 +198,3 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .audio-resume:active { transform: scale(.97); }
 
 .push-ready { color: #d8ffe8; opacity: .9; }
-
-
-/* کنترل صدای خروجی و وضعیت تست Push */
-.volume-control {
-  width: min(82vw, 18rem);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: .35rem;
-  margin-top: .15rem;
-  color: #ffffffd9;
-  font-size: .78rem;
-}
-.volume-control input[type=range] {
-  width: 100%;
-  accent-color: #ffffff;
-  cursor: pointer;
-}
-.call-warning {
-  max-width: min(88vw, 28rem);
-  padding: .6rem .9rem;
-  border: 1px solid #ffd16666;
-  border-radius: 14px;
-  background: #ffd16618;
-  color: #fff1c2;
-  font-size: .76rem;
-  line-height: 1.8;
-  text-align: center;
-}
-.push-test-status { max-width: 26rem; overflow-wrap: anywhere; }
-
-
-/* ---------- V12: نصب برنامه، کیفیت شبکه، جزئیات فنی ---------- */
-.install {
-  position: fixed; z-index: 20; left: .8rem; right: .8rem; top: calc(var(--st) + .7rem);
-  display: flex; align-items: center; gap: .8rem; padding: .75rem .9rem;
-  border: 1px solid #ffffff3a; border-radius: 18px; background: #000000b8;
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 10px 30px #0006;
-  animation: pop .35s ease;
-}
-.install-text { flex: 1; display: flex; flex-direction: column; gap: .15rem; font-size: .74rem; line-height: 1.7; }
-.install-text strong { font-size: .85rem; }
-.install-text span { opacity: .75; }
-.install-actions { display: flex; flex-direction: column; gap: .35rem; }
-.install-go { padding: .45rem 1.1rem; border-radius: 999px; background: #fff; color: #111; font-weight: 800; font-size: .82rem; }
-.install-later { padding: .3rem .8rem; border-radius: 999px; background: transparent; opacity: .65; font-size: .74rem; }
-
-.call-meta { display: flex; align-items: center; justify-content: center; gap: .8rem; }
-.netbars { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; }
-.netbars i { width: 4px; border-radius: 1px; background: #ffffff40; }
-.netbars i.on { background: #fff; }
-.rtc-toggle { margin-top: .5rem; padding: .25rem .8rem; border-radius: 999px; background: transparent;
-  color: #ffffff99; font-size: .7rem; border: 1px solid #ffffff2a; }
-.volume-control input[type=range] { direction: ltr; }
-
-.chips { display: flex; flex-wrap: wrap; justify-content: center; gap: .45rem; margin-top: .6rem; }
-.chip { padding: .35rem .8rem; border-radius: 999px; font-size: .72rem; background: #ffffff14; border: 1px solid #ffffff2a; color: #ffffffcc; }
-.chip.on { background: #ffffff30; color: #fff; border-color: #ffffff66; }
-.call-hint { margin-top: .3rem; font-size: .7rem; opacity: .7; }
-
-.rtc-log { margin: .6rem auto 0; max-width: 92vw; max-height: 7.5rem; overflow: auto; padding: .5rem .6rem; text-align: left;
-  font-size: .6rem; line-height: 1.5; white-space: pre-wrap; word-break: break-word; border-radius: 10px; background: #00000066; color: #ffffffb3; }
-
-.diag-link { display: inline-block; margin-top: .5rem; font-size: .68rem; opacity: .55; color: inherit; text-decoration: underline; }
-.diag { position: fixed; inset: 0; overflow: auto; padding: calc(var(--st) + 1rem) 1rem 2rem; background: #0b0b10; color: #fff; z-index: 50; }
-.diag h1 { font-size: 1.2rem; margin: 0 0 .3rem; }
-.diag-sub { font-size: .75rem; opacity: .65; margin: 0 0 1rem; line-height: 1.8; }
-.diag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
-.diag-row { display: flex; gap: .6rem; padding: .6rem .7rem; border-radius: 12px; background: #ffffff0f; border: 1px solid #ffffff1a; }
-.diag-row.fail { border-color: #ff5a5a88; background: #ff5a5a14; }
-.diag-row.warn { border-color: #ffc85a88; }
-.diag-row div { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
-.diag-row small { font-size: .68rem; opacity: .75; line-height: 1.7; word-break: break-word; }
-.diag-advice { margin: 1rem 0 0; padding: .7rem .8rem; border-radius: 12px; background: #ffffff14; font: inherit; font-size: .78rem; line-height: 1.9; white-space: pre-wrap; }
-.diag-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
-.diag-actions .pill { text-decoration: none; }

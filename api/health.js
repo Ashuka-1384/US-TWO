@@ -1,4 +1,4 @@
-import { store, getPush, resolveVapidSubject } from './_shared.js';
+import { store, getPush } from './_shared.js';
 import { generateRtcToken } from './_agora.js';
 
 const NAMES = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'VITE_AGORA_APP_ID', 'AGORA_APP_CERTIFICATE'];
@@ -14,7 +14,6 @@ export default async function handler(req, res) {
   const out = { database: store.name, vapid: 'ok', read: 'ok', calls: 'ok', agora: env.VITE_AGORA_APP_ID && env.AGORA_APP_CERTIFICATE ? 'env ok' : 'VITE_AGORA_APP_ID یا AGORA_APP_CERTIFICATE تنظیم نشده', agoraToken: tokenTestRequested ? 'در حال بررسی' : 'برای تست واقعی بذار ?token=1', write: 'نرفته (برای تست بذار ?write=1)', devices: {}, env };
 
   try { getPush(); } catch (e) { out.vapid = 'خطا: ' + e.message; }
-  out.vapidSubject = resolveVapidSubject().warning || 'ok';
   // تعداد دستگاه‌های ثبت‌شده برای هر نفر؛ اگه ۰ بود یعنی اون گوشی هنوز «فعال‌سازی زنگ» رو نزده
   try {
     for (const u of ['benita', 'matin']) out.devices[u] = (await store.list(u)).length;
